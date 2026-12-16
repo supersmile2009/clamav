@@ -24,6 +24,7 @@
 
 #include "matcher.h"
 #include "others.h"
+#include "names.h"
 #include "str.h"
 
 const char *cli_hash_name(cli_hash_type_t type)
@@ -121,7 +122,7 @@ cl_error_t cli_hash_type_from_name(const char *name, cli_hash_type_t *type_out)
     return CL_SUCCESS;
 }
 
-cl_error_t hm_addhash_str(struct cl_engine *engine, hash_purpose_t purpose, const char *strhash, uint32_t size, const char *virusname)
+cl_error_t hm_addhash_str(struct cl_engine *engine, hash_purpose_t purpose, const char *strhash, uint32_t size, const char *virusname, unsigned int official)
 {
     cli_hash_type_t type;
     char binhash[SHA256_HASH_SIZE];
@@ -159,17 +160,28 @@ cl_error_t hm_addhash_str(struct cl_engine *engine, hash_purpose_t purpose, cons
         return CL_EARG;
     }
 
-    return hm_addhash_bin(engine, purpose, binhash, type, size, virusname);
+    return hm_addhash_bin(engine, purpose, binhash, type, size, virusname, official);
 }
 
-cl_error_t hm_addhash_bin(struct cl_engine *engine, hash_purpose_t purpose, const void *binhash, cli_hash_type_t type, uint32_t size, const char *virusname)
+/* record layout in a cli_hash_set */
+#define HM_REC_SIZE(hlen) (8 + (hlen))
+#define HM_REC_SZ(rec) (((const uint32_t *)(rec))[0])
+#define HM_REC_NAME(rec) (((const uint32_t *)(rec))[1])
+#define HM_REC_HASH(rec) ((const uint8_t *)(rec) + 8)
+
+cl_error_t hm_addhash_bin(struct cl_engine *engine, hash_purpose_t purpose, const void *binhash, cli_hash_type_t type, uint32_t size, const char *virusname, unsigned int official)
 {
-    size_t hlen = cli_hash_len(type);
-    const struct cli_htu32_element *item;
-    struct cli_sz_hash *szh;
-    struct cli_htu32 *ht;
-    cl_error_t ret;
+    size_t hlen              = cli_hash_len(type);
     struct cli_matcher *root = NULL;
+    struct cli_hash_set *set;
+    uint32_t name = CLI_NAME_NONE;
+    uint32_t *rec;
+    cl_error_t ret;
+
+    if (!hlen || type >= CLI_HASH_AVAIL_TYPES) {
+        cli_errmsg("hm_addhash_bin: unsupported hash type %d\n", type);
+        return CL_EARG;
+    }
 
     if (purpose == HASH_PURPOSE_PE_SECTION_DETECT) {
         root = engine->hm_mdb;
@@ -202,199 +214,170 @@ cl_error_t hm_addhash_bin(struct cl_engine *engine, hash_purpose_t purpose, cons
             engine->hm_fp = root;
         }
     }
+    root->names = engine->names;
 
-    if (size) {
-        /* size non-zero, find sz_hash element in size-driven hashtable  */
-        ht = &root->hm.sizehashes[type];
-        if (!root->hm.sizehashes[type].capacity) {
-            ret = CLI_HTU32_INIT(ht, 64, root->mempool);
-            if (CL_SUCCESS != ret) {
-                cli_errmsg("hm_addhash_bin: failed to initialize hash table\n");
-                return ret;
-            }
-        }
+    if (virusname && CL_SUCCESS != (ret = cli_names_add(engine->names, virusname, official, &name)))
+        return ret;
 
-        item = cli_htu32_find(ht, size);
-        if (!item) {
-            struct cli_htu32_element htitem;
-            szh = MPOOL_CALLOC(root->mempool, 1, sizeof(*szh));
-            if (!szh) {
-                cli_errmsg("hm_addhash_bin: failed to allocate size hash\n");
-                return CL_EMEM;
-            }
-
-            htitem.key         = size;
-            htitem.data.as_ptr = szh;
-            ret                = CLI_HTU32_INSERT(ht, &htitem, root->mempool);
-            if (CL_SUCCESS != ret) {
-                cli_errmsg("hm_addhash_bin: failed to add item to hashtab");
-                MPOOL_FREE(root->mempool, szh);
-                return ret;
-            }
-        } else {
-            szh = (struct cli_sz_hash *)item->data.as_ptr;
-        }
-    } else {
-        /* size 0 = wildcard */
-        szh = &root->hwild.hashes[type];
+    set = &root->hm.sets[type];
+    if (set->compact) {
+        cli_errmsg("hm_addhash_bin: hash signatures can't be added to a compiled engine\n");
+        return CL_EARG;
     }
-    szh->items++;
-
-    szh->hash_array = MPOOL_REALLOC2(root->mempool, szh->hash_array, hlen * szh->items);
-    if (!szh->hash_array) {
-        cli_errmsg("hm_addhash_bin: failed to grow hash array to %u entries\n", szh->items);
-        szh->items = 0;
-        MPOOL_FREE(root->mempool, (void *)szh->virusnames);
-        szh->virusnames = NULL;
+    rec = cli_arena_alloc(&set->recs, HM_REC_SIZE(hlen), sizeof(uint32_t), NULL);
+    if (!rec) {
+        cli_errmsg("hm_addhash_bin: failed to grow the hash table to %u entries\n", set->count + 1);
         return CL_EMEM;
     }
-
-    szh->virusnames = MPOOL_REALLOC2(root->mempool, (void *)szh->virusnames, sizeof(*szh->virusnames) * szh->items);
-    if (!szh->virusnames) {
-        cli_errmsg("hm_addhash_bin: failed to grow virusname array to %u entries\n", szh->items);
-        szh->items = 0;
-        MPOOL_FREE(root->mempool, szh->hash_array);
-        szh->hash_array = NULL;
-        return CL_EMEM;
-    }
-
-    memcpy(&szh->hash_array[(szh->items - 1) * hlen], binhash, hlen);
-    szh->virusnames[(szh->items - 1)] = virusname;
+    rec[0] = size; /* 0: any size */
+    rec[1] = name;
+    memcpy(rec + 2, binhash, hlen);
+    set->count++;
 
     return CL_SUCCESS;
 }
 
-static inline int hm_cmp(const uint8_t *itm, const uint8_t *ref, unsigned int keylen)
+static inline int hm_cmp(uint32_t size_a, const uint8_t *hash_a, uint32_t size_b, const uint8_t *hash_b, size_t hlen)
 {
-#if WORDS_BIGENDIAN == 0
-    uint32_t i = *(uint32_t *)itm, r = *(uint32_t *)ref;
-    if (i != r)
-        return (i < r) * 2 - 1;
-    return memcmp(&itm[4], &ref[4], keylen - 4);
-#else
-    return memcmp(itm, ref, keylen);
-#endif
+    if (size_a != size_b)
+        return size_a < size_b ? -1 : 1;
+    return memcmp(hash_a, hash_b, hlen);
 }
 
-static void hm_sort(struct cli_sz_hash *szh, size_t l, size_t r, unsigned int keylen)
+static int hm_rec_cmp(const void *hlen, const void *a, const void *b)
 {
-    uint8_t piv[CLI_HASHLEN_MAX], tmph[CLI_HASHLEN_MAX];
-    size_t l1, r1;
-
-    const char *tmpv;
-
-    if (l + 1 >= r)
-        return;
-
-    l1 = l + 1, r1 = r;
-
-    memcpy(piv, &szh->hash_array[keylen * l], keylen);
-    while (l1 < r1) {
-        if (hm_cmp(&szh->hash_array[keylen * l1], piv, keylen) > 0) {
-            r1--;
-            if (l1 == r1) break;
-            memcpy(tmph, &szh->hash_array[keylen * l1], keylen);
-            tmpv = szh->virusnames[l1];
-            memcpy(&szh->hash_array[keylen * l1], &szh->hash_array[keylen * r1], keylen);
-            szh->virusnames[l1] = szh->virusnames[r1];
-            memcpy(&szh->hash_array[keylen * r1], tmph, keylen);
-            szh->virusnames[r1] = tmpv;
-        } else
-            l1++;
-    }
-
-    l1--;
-    if (l1 != l) {
-        memcpy(tmph, &szh->hash_array[keylen * l1], keylen);
-        tmpv = szh->virusnames[l1];
-        memcpy(&szh->hash_array[keylen * l1], &szh->hash_array[keylen * l], keylen);
-        szh->virusnames[l1] = szh->virusnames[l];
-        memcpy(&szh->hash_array[keylen * l], tmph, keylen);
-        szh->virusnames[l] = tmpv;
-    }
-
-    hm_sort(szh, l, l1, keylen);
-    hm_sort(szh, r1, r, keylen);
+    return hm_cmp(HM_REC_SZ(a), HM_REC_HASH(a), HM_REC_SZ(b), HM_REC_HASH(b), *(const size_t *)hlen);
 }
 
-/* flush both size-specific and agnostic hash sets */
+/* records once grouped by size: name id, hash */
+#define HM_CREC_SIZE(hlen) (4 + (hlen))
+#define HM_CREC_NAME(rec) (((const uint32_t *)(rec))[0])
+#define HM_CREC_HASH(rec) ((const uint8_t *)(rec) + 4)
+
+struct hm_size {
+    uint32_t size;
+    uint32_t first; /* index of its first record */
+};
+
+/* Sort the records for lookup once all are loaded, and keep each size once. */
 void hm_flush(struct cli_matcher *root)
 {
     cli_hash_type_t type;
-    unsigned int keylen;
-    struct cli_sz_hash *szh;
 
     if (!root)
         return;
 
     for (type = CLI_HASH_MD5; type < CLI_HASH_AVAIL_TYPES; type++) {
-        struct cli_htu32 *ht                 = &root->hm.sizehashes[type];
-        const struct cli_htu32_element *item = NULL;
-        szh                                  = NULL;
+        struct cli_hash_set *set = &root->hm.sets[type];
+        size_t hlen              = cli_hash_len(type);
+        uint32_t i;
 
-        if (!root->hm.sizehashes[type].capacity)
+        if (set->compact || !set->count) {
+            cli_arena_seal(&set->recs);
             continue;
-
-        while ((item = cli_htu32_next(ht, item))) {
-            szh    = (struct cli_sz_hash *)item->data.as_ptr;
-            keylen = cli_hash_len(type);
-
-            if (szh->items > 1)
-                hm_sort(szh, 0, szh->items, keylen);
         }
-    }
+        if (set->count > 1)
+            cli_qsort_r(set->recs.base, set->count, HM_REC_SIZE(hlen), hm_rec_cmp, &hlen);
 
-    for (type = CLI_HASH_MD5; type < CLI_HASH_AVAIL_TYPES; type++) {
-        szh    = &root->hwild.hashes[type];
-        keylen = cli_hash_len(type);
+        /* rewrite in place: each record shrinks, so writes never pass reads */
+        for (i = 0; i < set->count; i++) {
+            const uint8_t *rec = set->recs.base + (size_t)i * HM_REC_SIZE(hlen);
+            uint32_t size      = HM_REC_SZ(rec), name = HM_REC_NAME(rec);
+            uint8_t hash[CLI_HASHLEN_MAX];
+            uint8_t *crec = set->recs.base + (size_t)i * HM_CREC_SIZE(hlen);
 
-        if (szh->items > 1)
-            hm_sort(szh, 0, szh->items, keylen);
+            if (!set->nsizes || ((const struct hm_size *)set->sizes.base)[set->nsizes - 1].size != size) {
+                struct hm_size grp;
+                grp.size  = size;
+                grp.first = i;
+                if (CL_SUCCESS != cli_arena_append(&set->sizes, &grp, sizeof(grp), 4, NULL)) {
+                    cli_errmsg("hm_flush: can't allocate memory for the hash sizes\n");
+                    return;
+                }
+                set->nsizes++;
+            }
+            memcpy(hash, HM_REC_HASH(rec), hlen);
+            memcpy(crec, &name, 4);
+            memcpy(crec + 4, hash, hlen);
+        }
+        cli_arena_truncate(&set->recs, (size_t)set->count * HM_CREC_SIZE(hlen));
+        set->compact = 1;
+        cli_arena_seal(&set->recs);
+        cli_arena_trim(&set->sizes);
     }
+}
+
+/* the size group, or NULL */
+static const struct hm_size *hm_size_group(const struct cli_hash_set *set, uint32_t size, uint32_t *end)
+{
+    const struct hm_size *sizes = (const struct hm_size *)set->sizes.base;
+    uint32_t lo = 0, hi = set->nsizes;
+
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (sizes[mid].size < size)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo >= set->nsizes || sizes[lo].size != size)
+        return NULL;
+    *end = lo + 1 < set->nsizes ? sizes[lo + 1].first : set->count;
+    return &sizes[lo];
+}
+
+static bool hm_have(const struct cli_matcher *root, cli_hash_type_t type, uint32_t size)
+{
+    uint32_t end;
+
+    if (!root || type >= CLI_HASH_AVAIL_TYPES || !root->hm.sets[type].compact)
+        return false;
+    return hm_size_group(&root->hm.sets[type], size, &end) != NULL;
 }
 
 bool cli_hm_have_size(const struct cli_matcher *root, cli_hash_type_t type, uint32_t size)
 {
-    return (size && size != 0xffffffff && root && root->hm.sizehashes[type].capacity && cli_htu32_find(&root->hm.sizehashes[type], size));
+    return size && size != 0xffffffff && hm_have(root, type, size);
 }
 
 bool cli_hm_have_wild(const struct cli_matcher *root, cli_hash_type_t type)
 {
-    return (root && root->hwild.hashes[type].items);
+    return hm_have(root, type, 0);
 }
 
 bool cli_hm_have_any(const struct cli_matcher *root, cli_hash_type_t type)
 {
-    return (root && (root->hwild.hashes[type].items || root->hm.sizehashes[type].capacity));
+    return root && type < CLI_HASH_AVAIL_TYPES && root->hm.sets[type].count;
 }
 
-static cl_error_t hm_scan(const uint8_t *digest, const char **virname, const struct cli_sz_hash *szh, cli_hash_type_t type)
+static cl_error_t hm_scan(const uint8_t *digest, uint32_t size, const char **virname, const struct cli_matcher *root, cli_hash_type_t type)
 {
-    unsigned int keylen;
-    size_t l, r;
+    const struct cli_hash_set *set;
+    const struct hm_size *grp;
+    size_t hlen;
+    uint32_t lo, hi;
 
-    if (!digest || !szh || !szh->items)
+    if (!digest || !root || type >= CLI_HASH_AVAIL_TYPES)
+        return CL_CLEAN;
+    set = &root->hm.sets[type];
+    if (!set->compact || !(grp = hm_size_group(set, size, &hi)))
         return CL_CLEAN;
 
-    keylen = cli_hash_len(type);
-
-    l = 0;
-    r = szh->items - 1;
-    while (l <= r) {
-        size_t c = (l + r) / 2;
-        int res  = hm_cmp(digest, &szh->hash_array[keylen * c], keylen);
-
-        if (res < 0) {
-            if (!c)
-                break;
-            r = c - 1;
-        } else if (res > 0)
-            l = c + 1;
-        else {
+    hlen = cli_hash_len(type);
+    lo   = grp->first;
+    while (lo < hi) {
+        uint32_t mid       = lo + (hi - lo) / 2;
+        const uint8_t *rec = set->recs.base + (size_t)mid * HM_CREC_SIZE(hlen);
+        int cmp            = memcmp(HM_CREC_HASH(rec), digest, hlen);
+        if (!cmp) {
             if (virname)
-                *virname = szh->virusnames[c];
+                *virname = cli_names_get(root->names, HM_CREC_NAME(rec));
             return CL_VIRUS;
         }
+        if (cmp < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
     }
     return CL_CLEAN;
 }
@@ -402,28 +385,15 @@ static cl_error_t hm_scan(const uint8_t *digest, const char **virname, const str
 /* cli_hm_scan will scan only size-specific hashes, if any */
 cl_error_t cli_hm_scan(const uint8_t *digest, uint32_t size, const char **virname, const struct cli_matcher *root, cli_hash_type_t type)
 {
-    const struct cli_htu32_element *item;
-    struct cli_sz_hash *szh;
-
-    if (!digest || !size || size == 0xffffffff || !root || !root->hm.sizehashes[type].capacity)
+    if (!size || size == 0xffffffff)
         return CL_CLEAN;
-
-    item = cli_htu32_find(&root->hm.sizehashes[type], size);
-    if (!item)
-        return CL_CLEAN;
-
-    szh = (struct cli_sz_hash *)item->data.as_ptr;
-
-    return hm_scan(digest, virname, szh, type);
+    return hm_scan(digest, size, virname, root, type);
 }
 
 /* cli_hm_scan_wild will scan only size-agnostic hashes, if any */
 cl_error_t cli_hm_scan_wild(const uint8_t *digest, const char **virname, const struct cli_matcher *root, cli_hash_type_t type)
 {
-    if (!digest || !root || !root->hwild.hashes[type].items)
-        return CL_CLEAN;
-
-    return hm_scan(digest, virname, &root->hwild.hashes[type], type);
+    return hm_scan(digest, 0, virname, root, type);
 }
 
 /* free both size-specific and agnostic hash sets */
@@ -435,33 +405,10 @@ void hm_free(struct cli_matcher *root)
         return;
 
     for (type = CLI_HASH_MD5; type < CLI_HASH_AVAIL_TYPES; type++) {
-        struct cli_htu32 *ht                 = &root->hm.sizehashes[type];
-        const struct cli_htu32_element *item = NULL;
-
-        if (!root->hm.sizehashes[type].capacity)
-            continue;
-
-        while ((item = cli_htu32_next(ht, item))) {
-            struct cli_sz_hash *szh = (struct cli_sz_hash *)item->data.as_ptr;
-
-            MPOOL_FREE(root->mempool, szh->hash_array);
-            while (szh->items)
-                MPOOL_FREE(root->mempool, (void *)szh->virusnames[--szh->items]);
-            MPOOL_FREE(root->mempool, (void *)szh->virusnames);
-            MPOOL_FREE(root->mempool, szh);
-        }
-        CLI_HTU32_FREE(ht, root->mempool);
-    }
-
-    for (type = CLI_HASH_MD5; type < CLI_HASH_AVAIL_TYPES; type++) {
-        struct cli_sz_hash *szh = &root->hwild.hashes[type];
-
-        if (!szh->items)
-            continue;
-
-        MPOOL_FREE(root->mempool, szh->hash_array);
-        while (szh->items)
-            MPOOL_FREE(root->mempool, (void *)szh->virusnames[--szh->items]);
-        MPOOL_FREE(root->mempool, (void *)szh->virusnames);
+        cli_arena_free(&root->hm.sets[type].recs);
+        cli_arena_free(&root->hm.sets[type].sizes);
+        root->hm.sets[type].count   = 0;
+        root->hm.sets[type].nsizes  = 0;
+        root->hm.sets[type].compact = 0;
     }
 }

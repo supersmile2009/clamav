@@ -291,8 +291,11 @@ struct cli_pwdb {
     struct cli_pwdb *next;
 };
 
+struct cli_names; /* names.h */
+
 struct cl_engine {
     uint32_t refcount; /* reference counter */
+    struct cli_names *names; /* signature names (names.h); a pointer, so that the engine's layout doesn't depend on the platform's mutex */
     uint32_t sdb;
     uint32_t dboptions;
     uint32_t dbversion[2];

@@ -29,6 +29,7 @@
 #include "clamav-types.h"
 #include "matcher-hash-types.h"
 #include "hashtab.h"
+#include "arena.h"
 
 typedef enum {
     HASH_PURPOSE_PE_SECTION_DETECT = 0, /** PE section hash malware detection (aka .mdb, .mdu, .msb, .msu) */
@@ -37,22 +38,26 @@ typedef enum {
     HASH_PURPOSE_PE_IMPORT_DETECT       /** PE import hash malware detection (aka .imp) */
 } hash_purpose_t;
 
-struct cli_sz_hash {
-    uint8_t *hash_array;
-    const char **virusnames;
-    uint32_t items;
+/* The hash signatures of one hash type, where size 0 means any size. While loading, recs holds records of
+ * (size, name id, hash). hm_flush() sorts them by (size, hash), and keeps the sizes once each in `sizes`, as
+ * (size, index of its first record), and only (name id, hash) per record. */
+struct cli_hash_set {
+    cli_arena_t recs;
+    cli_arena_t sizes;
+    uint32_t count;
+    uint32_t nsizes;
+    uint8_t compact; /* sorted and grouped by size */
 };
 
 struct cli_hash_patt {
-    struct cli_htu32 sizehashes[CLI_HASH_AVAIL_TYPES];
+    struct cli_hash_set sets[CLI_HASH_AVAIL_TYPES];
 };
 
-struct cli_hash_wild {
-    struct cli_sz_hash hashes[CLI_HASH_AVAIL_TYPES];
-};
-
-cl_error_t hm_addhash_str(struct cl_engine *engine, hash_purpose_t purpose, const char *strhash, uint32_t size, const char *virusname);
-cl_error_t hm_addhash_bin(struct cl_engine *engine, hash_purpose_t purpose, const void *binhash, cli_hash_type_t type, uint32_t size, const char *virusname);
+/**
+ * @brief Add a hash signature. The name is copied (normalised, see cli_names_add); NULL for none.
+ */
+cl_error_t hm_addhash_str(struct cl_engine *engine, hash_purpose_t purpose, const char *strhash, uint32_t size, const char *virusname, unsigned int official);
+cl_error_t hm_addhash_bin(struct cl_engine *engine, hash_purpose_t purpose, const void *binhash, cli_hash_type_t type, uint32_t size, const char *virusname, unsigned int official);
 void hm_flush(struct cli_matcher *root);
 cl_error_t cli_hm_scan(const uint8_t *digest, uint32_t size, const char **virname, const struct cli_matcher *root, cli_hash_type_t type);
 cl_error_t cli_hm_scan_wild(const uint8_t *digest, const char **virname, const struct cli_matcher *root, cli_hash_type_t type);

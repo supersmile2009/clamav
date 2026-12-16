@@ -66,6 +66,7 @@
 
 #include "clamav.h"
 #include "others.h"
+#include "names.h"
 #include "regex/regex.h"
 #include "matcher-ac.h"
 #include "matcher-pcre.h"
@@ -514,6 +515,14 @@ struct cl_engine *cl_engine_new(void)
     if (FIPS_mode()) new->engine_options |= ENGINE_OPTIONS_FIPS_LIMITS;
 #endif
 
+    new->names = malloc(sizeof(*new->names));
+    if (!new->names || CL_SUCCESS != cli_names_init(new->names)) {
+        free(new->names);
+        new->names = NULL;
+        cli_errmsg("cl_engine_new: Can't initialize the signature names table\n");
+        goto done;
+    }
+
 #ifdef USE_MPOOL
     if (!(new->mempool = mpool_create())) {
         cli_errmsg("cl_engine_new: Can't allocate memory for memory pool\n");
@@ -647,6 +656,10 @@ done:
 #ifdef USE_MPOOL
                 mpool_destroy(new->mempool);
 #endif
+            }
+            if (NULL != new->names) {
+                cli_names_free(new->names);
+                free(new->names);
             }
             free(new);
             new = NULL;

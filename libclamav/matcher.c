@@ -866,9 +866,13 @@ static cl_error_t lsig_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_a
     unsigned evalcnt            = 0;
     uint64_t evalids            = 0;
     fmap_t *new_map             = NULL;
-    struct cli_ac_lsig *ac_lsig = root->ac_lsigtable[lsid];
-    char *exp                   = ac_lsig->u.logic;
-    char *exp_end               = exp + strlen(exp);
+    struct cli_ac_lsig lsig_view, *ac_lsig = &lsig_view;
+    char *exp;
+    char *exp_end;
+
+    cli_lsig_get(root, lsid, ac_lsig);
+    exp     = ac_lsig->u.logic;
+    exp_end = exp + strlen(exp);
 
     status = cli_ac_chkmacro(root, acdata, lsid);
     if (status != CL_SUCCESS)
@@ -1003,10 +1007,11 @@ done:
 #ifdef HAVE_YARA
 static cl_error_t yara_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_ac_data *acdata, struct cli_target_info *target_info, uint32_t lsid)
 {
-    struct cli_ac_lsig *ac_lsig = root->ac_lsigtable[lsid];
+    struct cli_ac_lsig lsig_view, *ac_lsig = &lsig_view;
     cl_error_t rc;
     YR_SCAN_CONTEXT context;
 
+    cli_lsig_get(root, lsid, ac_lsig);
     memset(&context, 0, sizeof(YR_SCAN_CONTEXT));
     context.fmap      = ctx->fmap;
     context.file_size = ctx->fmap->len;
@@ -1043,11 +1048,12 @@ cl_error_t cli_lsig_always_build(struct cli_matcher *root)
     if (!root->ac_lsig_always)
         return CL_EMEM;
     for (id = 0; id < root->ac_lsigs; id++) {
-        const struct cli_ac_lsig *lsig = root->ac_lsigtable[id];
-        if (lsig->type == CLI_LSIG_NORMAL) {
+        if (cli_lsig_type(root, id) == CLI_LSIG_NORMAL) {
+            struct cli_ac_lsig lsig;
             unsigned int cnt = 0;
             uint64_t ids     = 0;
-            if (cli_ac_chklsig(lsig->u.logic, lsig->u.logic + strlen(lsig->u.logic), zero, &cnt, &ids, 0) != 1)
+            cli_lsig_get(root, id, &lsig);
+            if (cli_ac_chklsig(lsig.u.logic, lsig.u.logic + strlen(lsig.u.logic), zero, &cnt, &ids, 0) != 1)
                 continue;
         }
         root->ac_lsig_always[n++] = id;
@@ -1079,11 +1085,11 @@ static cl_error_t exp_eval_one(cli_ctx *ctx, struct cli_matcher *root, struct cl
     cl_error_t status = CL_SUCCESS;
 
     lsig_prepare(acdata, i);
-    if (root->ac_lsigtable[i]->type == CLI_LSIG_NORMAL) {
+    if (cli_lsig_type(root, i) == CLI_LSIG_NORMAL) {
         status = lsig_eval(ctx, root, acdata, target_info, i);
     }
 #ifdef HAVE_YARA
-    else if (root->ac_lsigtable[i]->type == CLI_YARA_NORMAL || root->ac_lsigtable[i]->type == CLI_YARA_OFFSET) {
+    else if (cli_lsig_type(root, i) == CLI_YARA_NORMAL || cli_lsig_type(root, i) == CLI_YARA_OFFSET) {
         status = yara_eval(ctx, root, acdata, target_info, i);
     }
 #endif
@@ -1123,11 +1129,11 @@ cl_error_t cli_exp_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_ac_da
     }
 
     for (i = 0; i < root->ac_lsigs; i++) {
-        if (root->ac_lsigtable[i]->type == CLI_LSIG_NORMAL) {
+        if (cli_lsig_type(root, i) == CLI_LSIG_NORMAL) {
             status = lsig_eval(ctx, root, acdata, target_info, i);
         }
 #ifdef HAVE_YARA
-        else if (root->ac_lsigtable[i]->type == CLI_YARA_NORMAL || root->ac_lsigtable[i]->type == CLI_YARA_OFFSET) {
+        else if (cli_lsig_type(root, i) == CLI_YARA_NORMAL || cli_lsig_type(root, i) == CLI_YARA_OFFSET) {
             status = yara_eval(ctx, root, acdata, target_info, i);
         }
 #endif

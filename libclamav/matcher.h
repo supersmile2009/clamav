@@ -53,6 +53,7 @@ void cli_targetinfo_init(struct cli_target_info *info);
 void cli_targetinfo_destroy(struct cli_target_info *info);
 
 #include "matcher-ac.h"
+#include "lsigs.h"
 #include "matcher-bm.h"
 #include "matcher-hash.h"
 #include "matcher-pcre.h"
@@ -130,6 +131,8 @@ struct cli_ac_lsig {
 
 typedef void *fuzzyhashmap_t;
 
+struct cli_names;
+
 struct cli_matcher {
     unsigned int type;
 
@@ -141,18 +144,14 @@ struct cli_matcher {
 
     /* HASH */
     struct cli_hash_patt hm;
-    struct cli_hash_wild hwild;
+    struct cli_names *names; /* the engine's signature names */
 
     /* Extended Aho-Corasick */
-    uint32_t ac_partsigs, ac_nodes, ac_lists, ac_patterns, ac_lsigs;
-    struct cli_ac_lsig **ac_lsigtable;
+    uint32_t ac_partsigs, ac_patterns, ac_lsigs; /* ac_patterns: entries in ac */
+    struct cli_lsig_store lsigs; /* logical signatures, by id (lsigs.h) */
     uint32_t *ac_lsig_always; /* lsigs evaluated even without subsig hits, sorted; see cli_exp_eval */
     uint32_t ac_lsig_always_cnt;
     uint8_t ac_lsig_always_ready;
-    struct cli_ac_node *ac_root, **ac_nodetable;
-    struct cli_ac_list **ac_listtable;
-    struct cli_ac_patt **ac_pattable;
-    struct cli_ac_patt **ac_reloff;
     uint32_t ac_reloff_num, ac_absoff_num;
     uint8_t ac_mindepth, ac_maxdepth;
     struct filter *filter;
@@ -175,10 +174,8 @@ struct cli_matcher {
     /* Bytecode Tracker */
     uint32_t linked_bcs;
 
-    /*Store pointers to malloced trans values so that they can be more easily freed*/
-    struct cli_ac_node ***trans_array;
-    size_t trans_cnt;
-    size_t trans_capacity;
+    /* Extended Aho-Corasick: the patterns and their index (matcher-ac.h) */
+    struct cli_ac_store ac;
 
 #ifdef USE_MPOOL
     mpool_t *mempool;

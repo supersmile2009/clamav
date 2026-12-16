@@ -63,6 +63,7 @@
 #include "matcher-hash.h"
 #include "matcher.h"
 #include "others.h"
+#include "names.h"
 #include "str.h"
 #include "dconf.h"
 #include "filetypes.h"
@@ -496,9 +497,11 @@ cl_error_t readdb_parse_ldb_subsignature(struct cli_matcher *root, const char *v
             goto done;
         }
 
-        if (CL_SUCCESS != (ret = cli_ac_addpatt(root, patt))) {
-            MPOOL_FREE(root->mempool, patt->pattern);
-            free(patt);
+        ret = cli_ac_addpatt(root, patt);
+        /* the matcher keeps its own copy */
+        MPOOL_FREE(root->mempool, patt->pattern);
+        MPOOL_FREE(root->mempool, patt);
+        if (CL_SUCCESS != ret) {
             status = ret;
             goto done;
         }
@@ -996,7 +999,8 @@ cl_error_t cli_initroots(struct cl_engine *engine, unsigned int options)
 #ifdef USE_MPOOL
             root->mempool = engine->mempool;
 #endif
-            root->type = i;
+            root->type  = i;
+            root->names = engine->names;
             if (cli_mtargets[i].ac_only || engine->ac_only)
                 root->ac_only = 1;
 
@@ -2100,8 +2104,7 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
     cl_error_t status = CL_EMALFDB;
     cl_error_t ret;
     const char *virname, *logic;
-    struct cli_ac_lsig **newtable;
-    struct cli_ac_lsig *lsig = NULL;
+    struct cli_ac_lsig lsig;
     char *tokens[LDB_TOKENS + 1];
     int i, subsigs, tokens_count;
     struct cli_matcher *root;
@@ -2187,44 +2190,8 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
 
     root = engine->root[tdb.target[0]];
 
-    lsig = (struct cli_ac_lsig *)MPOOL_CALLOC(engine->mempool, 1, sizeof(struct cli_ac_lsig));
-    if (!lsig) {
-        cli_errmsg("cli_loadldb: Can't allocate memory for lsig\n");
-        status = CL_EMEM;
-        goto done;
-    }
-
-    lsig->type    = CLI_LSIG_NORMAL;
-    lsig->u.logic = CLI_MPOOL_STRDUP(engine->mempool, logic);
-    if (!lsig->u.logic) {
-        cli_errmsg("cli_loadldb: Can't allocate memory for lsig->logic\n");
-        status = CL_EMEM;
-        goto done;
-    }
-
-    lsigid[0] = lsig->id = root->ac_lsigs;
-
-    newtable = (struct cli_ac_lsig **)MPOOL_REALLOC(engine->mempool, root->ac_lsigtable, (root->ac_lsigs + 1) * sizeof(struct cli_ac_lsig *));
-    if (!newtable) {
-        cli_errmsg("cli_loadldb: Can't realloc root->ac_lsigtable\n");
-        status = CL_EMEM;
-        goto done;
-    }
-
-    /* 0 marks no bc, we can't use a pointer to bc, since that is
-     * realloced/moved during load */
-    lsig->bc_idx             = bc_idx;
-    newtable[root->ac_lsigs] = lsig;
-    root->ac_lsigtable       = newtable;
-    tdb.subsigs              = subsigs;
-
-    /* For logical subsignatures, only store the virname in the lsigtable entry. */
-    lsig->virname = CLI_MPOOL_VIRNAME(engine->mempool, virname, options & CL_DB_OFFICIAL);
-    if (NULL == lsig->virname) {
-        cli_errmsg("cli_loadldb: Can't allocate memory for virname in lsig table\n");
-        status = CL_EMEM;
-        goto done;
-    }
+    lsigid[0]   = root->ac_lsigs;
+    tdb.subsigs = subsigs;
 
     for (i = 0; i < subsigs; i++) {
         lsigid[1] = i;
@@ -2238,7 +2205,18 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
         }
     }
 
-    memcpy(&lsig->tdb, &tdb, sizeof(tdb));
+    /* the logical signature itself, with the next id */
+    memset(&lsig, 0, sizeof(lsig));
+    lsig.type    = CLI_LSIG_NORMAL;
+    lsig.u.logic = (char *)logic;
+    /* 0 marks no bc, we can't use a pointer to bc, since that is
+     * realloced/moved during load */
+    lsig.bc_idx = bc_idx;
+    memcpy(&lsig.tdb, &tdb, sizeof(tdb));
+    if (CL_SUCCESS != (ret = cli_lsig_add(root, &lsig, virname, options & CL_DB_OFFICIAL))) {
+        status = ret;
+        goto done;
+    }
 
     /* Increment signature counts */
     (*sigs) += 1;
@@ -2252,21 +2230,9 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
 
 done:
 
-    if (CL_SUCCESS != status) {
-        if (NULL != lsig) {
-            if (NULL != lsig->virname) {
-                MPOOL_FREE(engine->mempool, lsig->virname);
-            }
-
-            if (NULL != lsig->u.logic) {
-                MPOOL_FREE(engine->mempool, lsig->u.logic);
-            }
-
-            MPOOL_FREE(engine->mempool, lsig);
-        }
-        if (tdb_initialized) {
-            FREE_TDB(tdb);
-        }
+    /* the store keeps its own copy of the TDB */
+    if (tdb_initialized) {
+        FREE_TDB(tdb);
     }
 
     if (status == CL_BREAK) {
@@ -2828,7 +2794,7 @@ static int cli_loadhash(FILE *fs, struct cl_engine *engine, unsigned int *signo,
 {
     const char *tokens[HASH_DB_TOKENS + 1];
     char buffer[FILEBUFF], *buffer_cpy = NULL;
-    const char *pt, *virname;
+    const char *pt;
     int ret                 = CL_SUCCESS;
     unsigned int size_field = 1, hash_field = 0, line = 0, sigs = 0, tokens_count;
     unsigned int req_fl = 0;
@@ -2918,15 +2884,8 @@ static int cli_loadhash(FILE *fs, struct cl_engine *engine, unsigned int *signo,
             }
         }
 
-        virname = CLI_MPOOL_VIRNAME(engine->mempool, pt, options & CL_DB_OFFICIAL);
-        if (!virname) {
-            ret = CL_EMALFDB;
-            break;
-        }
-
-        if (CL_SUCCESS != (ret = hm_addhash_str(engine, purpose, tokens[hash_field], size, virname))) {
+        if (CL_SUCCESS != (ret = hm_addhash_str(engine, purpose, tokens[hash_field], size, pt, options & CL_DB_OFFICIAL))) {
             cli_errmsg("cli_loadhash: Malformed hash string at line %u\n", line);
-            MPOOL_FREE(engine->mempool, (void *)virname);
             break;
         }
 
@@ -3843,7 +3802,8 @@ static int load_oneyara(YR_RULE *rule, int chkpua, struct cl_engine *engine, uns
     struct cli_lsig_tdb tdb;
     uint32_t lsigid[2];
     struct cli_matcher *root;
-    struct cli_ac_lsig **newtable, *lsig, *tsig = NULL;
+    struct cli_ac_lsig lsig;
+    int tsig_added = 0;
     char *logic = NULL, *target_str = NULL;
     char *newident = NULL;
     /* size_t lsize; */       // only used in commented out code
@@ -3972,46 +3932,21 @@ static int load_oneyara(YR_RULE *rule, int chkpua, struct cl_engine *engine, uns
             }
 
             /* generate a test lsig if one does not exist */
-            if (!tsig) {
-                /*** populating lsig ***/
-                tsig = (struct cli_ac_lsig *)MPOOL_CALLOC(engine->mempool, 1, sizeof(struct cli_ac_lsig));
-                if (!tsig) {
-                    cli_errmsg("load_oneyara: cannot allocate memory for test lsig\n");
-                    free(substr);
-                    free(newident);
-                    return CL_EMEM;
-                }
+            if (!tsig_added) {
+                struct cli_ac_lsig tsig;
 
                 root = engine->test_root;
-
-                tsig->type = CLI_YARA_NORMAL;
-                lsigid[0] = tsig->id = root->ac_lsigs;
-
-                /* For logical subsignatures, only store the virname in the lsigtable entry. */
-                tsig->virname = CLI_MPOOL_VIRNAME(engine->mempool, newident, options & CL_DB_OFFICIAL);
-                if (NULL == tsig->virname) {
-                    root->ac_lsigs--;
-                    cli_errmsg("load_oneyara: failed to allocate signature name for yara test lsig\n");
-                    MPOOL_FREE(engine->mempool, tsig);
+                memset(&tsig, 0, sizeof(tsig));
+                tsig.type = CLI_YARA_NORMAL;
+                lsigid[0] = root->ac_lsigs;
+                if (CL_SUCCESS != (ret = cli_lsig_add(root, &tsig, newident, options & CL_DB_OFFICIAL))) {
+                    cli_errmsg("load_oneyara: cannot add the yara test lsig\n");
                     free(substr);
                     free(newident);
-                    return CL_EMEM;
+                    return ret;
                 }
-
                 root->ac_lsigs++;
-                newtable = (struct cli_ac_lsig **)MPOOL_REALLOC(engine->mempool, root->ac_lsigtable, root->ac_lsigs * sizeof(struct cli_ac_lsig *));
-                if (!newtable) {
-                    root->ac_lsigs--;
-                    cli_errmsg("load_oneyara: cannot allocate test root->ac_lsigtable\n");
-                    MPOOL_FREE(engine->mempool, tsig->virname);
-                    MPOOL_FREE(engine->mempool, tsig);
-                    free(substr);
-                    free(newident);
-                    return CL_EMEM;
-                }
-
-                newtable[root->ac_lsigs - 1] = tsig;
-                root->ac_lsigtable           = newtable;
+                tsig_added = 1;
             }
 
             /* attempt to insert hexsig */
@@ -4237,73 +4172,25 @@ static int load_oneyara(YR_RULE *rule, int chkpua, struct cl_engine *engine, uns
     /*** populating lsig ***/
     root = engine->root[tdb.target[0]];
 
-    lsig = (struct cli_ac_lsig *)MPOOL_CALLOC(engine->mempool, 1, sizeof(struct cli_ac_lsig));
-    if (!lsig) {
-        cli_errmsg("load_oneyara: Can't allocate memory for lsig\n");
-        FREE_TDB(tdb);
-        ytable_delete(&ytable);
-        free(logic);
-        free(newident);
-        return CL_EMEM;
-    }
-
+    memset(&lsig, 0, sizeof(lsig));
     if (logic) {
         cli_yaramsg("normal lsig triggered yara: %s\n", logic);
-
-        lsig->type    = CLI_LSIG_NORMAL;
-        lsig->u.logic = CLI_MPOOL_STRDUP(engine->mempool, logic);
-        free(logic);
-        if (!lsig->u.logic) {
-            cli_errmsg("load_oneyara: Can't allocate memory for lsig->logic\n");
-            FREE_TDB(tdb);
-            ytable_delete(&ytable);
-            MPOOL_FREE(engine->mempool, lsig);
-            free(newident);
-            return CL_EMEM;
-        }
+        lsig.type    = CLI_LSIG_NORMAL;
+        lsig.u.logic = logic;
+    } else if (NULL != (lsig.u.code_start = rule->code_start)) {
+        lsig.type = (rule->cl_flags & RULE_OFFSETS) ? CLI_YARA_OFFSET : CLI_YARA_NORMAL;
+        if (RULE_IS_PRIVATE(rule))
+            lsig.flag |= CLI_LSIG_FLAG_PRIVATE;
     } else {
-        if (NULL != (lsig->u.code_start = rule->code_start)) {
-            lsig->type = (rule->cl_flags & RULE_OFFSETS) ? CLI_YARA_OFFSET : CLI_YARA_NORMAL;
-            if (RULE_IS_PRIVATE(rule))
-                lsig->flag |= CLI_LSIG_FLAG_PRIVATE;
-        } else {
-            cli_errmsg("load_oneyara: code start is NULL\n");
-            FREE_TDB(tdb);
-            ytable_delete(&ytable);
-            MPOOL_FREE(engine->mempool, lsig);
-            free(newident);
-            return CL_EMEM;
-        }
-    }
-
-    /* For logical subsignatures, only store the virname in the lsigtable entry. */
-    lsig->virname = CLI_MPOOL_VIRNAME(engine->mempool, newident, options & CL_DB_OFFICIAL);
-    if (NULL == lsig->virname) {
-        cli_errmsg("load_oneyara: failed to allocate signature name for yara lsig\n");
+        cli_errmsg("load_oneyara: code start is NULL\n");
         FREE_TDB(tdb);
         ytable_delete(&ytable);
-        MPOOL_FREE(engine->mempool, lsig);
         free(newident);
         return CL_EMEM;
     }
 
-    lsigid[0] = lsig->id = root->ac_lsigs;
-
-    root->ac_lsigs++;
-    newtable = (struct cli_ac_lsig **)MPOOL_REALLOC(engine->mempool, root->ac_lsigtable, root->ac_lsigs * sizeof(struct cli_ac_lsig *));
-    if (!newtable) {
-        root->ac_lsigs--;
-        cli_errmsg("cli_loadldb: Can't realloc root->ac_lsigtable\n");
-        FREE_TDB(tdb);
-        ytable_delete(&ytable);
-        MPOOL_FREE(engine->mempool, lsig);
-        free(newident);
-        return CL_EMEM;
-    }
-
-    newtable[root->ac_lsigs - 1] = lsig;
-    root->ac_lsigtable           = newtable;
-    tdb.subsigs                  = ytable.tbl_cnt;
+    lsigid[0]   = root->ac_lsigs;
+    tdb.subsigs = ytable.tbl_cnt;
 
     /*** loading step - put things into the AC trie ***/
     for (i = 0; i < (size_t)ytable.tbl_cnt; ++i) {
@@ -4318,10 +4205,9 @@ static int load_oneyara(YR_RULE *rule, int chkpua, struct cl_engine *engine, uns
         ret = readdb_parse_yara_string(root, newident, ytable.table[i]->hexstr, ytable.table[i]->sigopts,
                                        ytable.table[i]->offset, lsigid, options);
         if (CL_SUCCESS != ret) {
-            root->ac_lsigs--;
             FREE_TDB(tdb);
             ytable_delete(&ytable);
-            MPOOL_FREE(engine->mempool, lsig);
+            free(logic);
 
             yara_malform++;
             free(newident);
@@ -4329,8 +4215,17 @@ static int load_oneyara(YR_RULE *rule, int chkpua, struct cl_engine *engine, uns
         }
     }
 
-    memcpy(&lsig->tdb, &tdb, sizeof(tdb));
+    memcpy(&lsig.tdb, &tdb, sizeof(tdb));
+    ret = cli_lsig_add(root, &lsig, newident, options & CL_DB_OFFICIAL);
+    /* the store has its own copies */
+    free(logic);
+    FREE_TDB(tdb);
     ytable_delete(&ytable);
+    if (CL_SUCCESS != ret) {
+        free(newident);
+        return ret;
+    }
+    root->ac_lsigs++;
 
     rule->lsigid = root->ac_lsigs - 1;
     yara_loaded++;
@@ -5649,9 +5544,8 @@ cl_error_t cl_engine_free(struct cl_engine *engine)
                     tasks_to_do += 1; // bm root
                 }
                 tasks_to_do += 1; // ac root
-                if (root->ac_lsigtable) {
-                    tasks_to_do += root->ac_lsigs / 1000; // every 1000 logical sigs
-                    tasks_to_do += 1;                     // ac lsig table
+                if (root->ac_lsigs) {
+                    tasks_to_do += 1; // ac lsig table
                 }
 
                 tasks_to_do += 1; // pcre table
@@ -5684,9 +5578,8 @@ cl_error_t cl_engine_free(struct cl_engine *engine)
             tasks_to_do += 1; // bm root
         }
         tasks_to_do += 1; // ac root
-        if (root->ac_lsigtable) {
-            tasks_to_do += root->ac_lsigs / 1000; // every 1000 logical sigs
-            tasks_to_do += 1;                     // ac lsig table
+        if (root->ac_lsigs) {
+            tasks_to_do += 1; // ac lsig table
         }
 
         tasks_to_do += 1; // pcre table
@@ -5724,19 +5617,8 @@ cl_error_t cl_engine_free(struct cl_engine *engine)
                 cli_ac_free(root);
                 TASK_COMPLETE();
 
-                if (root->ac_lsigtable) {
-                    for (j = 0; j < root->ac_lsigs; j++) {
-                        if (root->ac_lsigtable[j]->type == CLI_LSIG_NORMAL) {
-                            MPOOL_FREE(engine->mempool, root->ac_lsigtable[j]->u.logic);
-                        }
-                        MPOOL_FREE(engine->mempool, root->ac_lsigtable[j]->virname);
-                        FREE_TDB(root->ac_lsigtable[j]->tdb);
-                        MPOOL_FREE(engine->mempool, root->ac_lsigtable[j]);
-
-                        TASK_COMPLETE();
-                    }
-
-                    MPOOL_FREE(engine->mempool, root->ac_lsigtable);
+                if (root->ac_lsigs) {
+                    cli_lsig_free(root);
                     MPOOL_FREE(engine->mempool, root->ac_lsig_always);
                     root->ac_lsig_always = NULL;
                     TASK_COMPLETE();
@@ -5903,18 +5785,8 @@ cl_error_t cl_engine_free(struct cl_engine *engine)
         cli_ac_free(root);
         TASK_COMPLETE();
 
-        if (root->ac_lsigtable) {
-            for (i = 0; i < root->ac_lsigs; i++) {
-                if (root->ac_lsigtable[i]->type == CLI_LSIG_NORMAL) {
-                    MPOOL_FREE(engine->mempool, root->ac_lsigtable[i]->u.logic);
-                }
-                MPOOL_FREE(engine->mempool, root->ac_lsigtable[i]->virname);
-                FREE_TDB(root->ac_lsigtable[i]->tdb);
-                MPOOL_FREE(engine->mempool, root->ac_lsigtable[i]);
-
-                TASK_COMPLETE();
-            }
-            MPOOL_FREE(engine->mempool, root->ac_lsigtable);
+        if (root->ac_lsigs) {
+            cli_lsig_free(root);
             MPOOL_FREE(engine->mempool, root->ac_lsig_always);
             root->ac_lsig_always = NULL;
             TASK_COMPLETE();
@@ -5927,6 +5799,10 @@ cl_error_t cl_engine_free(struct cl_engine *engine)
     }
 
 #ifdef USE_MPOOL
+    if (engine->names) {
+        cli_names_free(engine->names);
+        free(engine->names);
+    }
     if (engine->mempool) mpool_destroy(engine->mempool);
     TASK_COMPLETE();
 #endif
@@ -6028,6 +5904,7 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
                 return ret;
             if ((ret = cli_lsig_always_build(root)))
                 return ret;
+            cli_lsig_seal(root);
             TASK_COMPLETE();
 
             if ((ret = cli_pcre_build(root, engine->pcre_match_limit, engine->pcre_recmatch_limit, engine->dconf)))
@@ -6054,6 +5931,9 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
         hm_flush(engine->hm_fp);
     TASK_COMPLETE();
 
+    if ((ret = cli_names_seal(engine->names)))
+        return ret;
+
     if ((ret = cli_build_regex_list(engine->allow_list_matcher))) {
         return ret;
     }
@@ -6076,16 +5956,8 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
         if (!root->ac_only)
             cli_bm_free(root);
         cli_ac_free(root);
-        if (root->ac_lsigtable) {
-            for (i = 0; i < root->ac_lsigs; i++) {
-                if (root->ac_lsigtable[i]->type == CLI_LSIG_NORMAL) {
-                    MPOOL_FREE(engine->mempool, root->ac_lsigtable[i]->u.logic);
-                }
-                MPOOL_FREE(engine->mempool, root->ac_lsigtable[i]->virname);
-                FREE_TDB(root->ac_lsigtable[i]->tdb);
-                MPOOL_FREE(engine->mempool, root->ac_lsigtable[i]);
-            }
-            MPOOL_FREE(engine->mempool, root->ac_lsigtable);
+        if (root->ac_lsigs) {
+            cli_lsig_free(root);
             MPOOL_FREE(engine->mempool, root->ac_lsig_always);
             root->ac_lsig_always = NULL;
         }

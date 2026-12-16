@@ -726,13 +726,12 @@ static cl_error_t add_newsuffix(struct regex_matcher *matcher, struct regex_list
 
 done:
 
-    if (CL_SUCCESS != ret) {
-        if (NULL != new) {
-            if (NULL != new->pattern) {
-                MPOOL_FREE(matcher->mempool, new->pattern);
-            }
-            MPOOL_FREE(matcher->mempool, new);
+    /* the matcher keeps its own copy of the pattern */
+    if (NULL != new) {
+        if (NULL != new->pattern) {
+            MPOOL_FREE(matcher->mempool, new->pattern);
         }
+        MPOOL_FREE(matcher->mempool, new);
     }
 
     return ret;

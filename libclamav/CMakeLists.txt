@@ -231,6 +231,9 @@ set(LIBCLAMAV_SOURCES
     filetypes_int.h     filetypes.c     filetypes.h
     fmap.c              fmap.h
     mpool.c             mpool.h
+    arena.c             arena.h
+    names.c             names.h
+    lsigs.c             lsigs.h
     others.c
     perflogging.c       perflogging.h
     scan_layer.c        scan_layer.h

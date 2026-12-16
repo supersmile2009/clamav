@@ -758,8 +758,14 @@ pub struct cli_pwdb {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct cli_names {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct cl_engine {
     pub refcount: u32,
+    pub names: *mut cli_names,
     pub sdb: u32,
     pub dboptions: u32,
     pub dbversion: [u32; 2usize],
@@ -890,26 +896,6 @@ extern "C" {
     pub fn cli_get_debug_flag() -> u8;
 }
 #[repr(C)]
-#[derive(Copy, Clone)]
-pub struct cli_htu32_element {
-    pub key: u32,
-    pub data: cli_htu32_element__bindgen_ty_1,
-}
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union cli_htu32_element__bindgen_ty_1 {
-    pub as_size_t: usize,
-    pub as_ptr: *mut ::std::os::raw::c_void,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct cli_htu32 {
-    pub htable: *mut cli_htu32_element,
-    pub capacity: usize,
-    pub used: usize,
-    pub maxfill: usize,
-}
-#[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct cli_hashset {
     pub keys: *mut u32,
@@ -920,6 +906,14 @@ pub struct cli_hashset {
     pub count: u32,
     pub limit: u32,
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct cli_arena {
+    pub base: *mut u8,
+    pub used: usize,
+    pub cap: usize,
+}
+pub type cli_arena_t = cli_arena;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct cli_subsig_matches {
@@ -956,77 +950,29 @@ pub struct cli_ac_data {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct cli_alt_node {
-    pub str_: *mut u16,
-    pub len: u16,
-    pub unique: u8,
-    pub next: *mut cli_alt_node,
-}
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct cli_ac_special {
-    pub alt: cli_ac_special__bindgen_ty_1,
-    pub len: [u16; 2usize],
-    pub num: u16,
-    pub type_: u16,
-    pub negative: u16,
-}
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union cli_ac_special__bindgen_ty_1 {
-    pub byte: *mut ::std::os::raw::c_uchar,
-    pub f_str: *mut *mut ::std::os::raw::c_uchar,
-    pub v_str: *mut cli_alt_node,
+pub struct ac_dedup {
+    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct cli_ac_patt {
-    pub pattern: *mut u16,
-    pub prefix: *mut u16,
-    pub length: [u16; 3usize],
-    pub prefix_length: [u16; 3usize],
-    pub mindist: u32,
-    pub maxdist: u32,
-    pub sigid: u32,
-    pub lsigid: [u32; 3usize],
-    pub ch: [u16; 2usize],
-    pub virname: *mut ::std::os::raw::c_char,
-    pub customdata: *mut ::std::os::raw::c_void,
-    pub ch_mindist: [u16; 2usize],
-    pub ch_maxdist: [u16; 2usize],
-    pub parts: u16,
-    pub partno: u16,
-    pub special: u16,
-    pub special_pattern: u16,
-    pub special_table: *mut *mut cli_ac_special,
-    pub rtype: u16,
-    pub type_: u16,
-    pub offdata: [u32; 4usize],
-    pub offset_min: u32,
-    pub offset_max: u32,
-    pub boundary: u32,
-    pub depth: u8,
-    pub sigopts: u8,
-}
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct cli_ac_list {
-    pub me: *mut cli_ac_patt,
-    pub __bindgen_anon_1: cli_ac_list__bindgen_ty_1,
-    pub next_same: *mut cli_ac_list,
-}
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union cli_ac_list__bindgen_ty_1 {
-    pub node: *mut cli_ac_node,
-    pub next: *mut cli_ac_list,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct cli_ac_node {
-    pub list: *mut cli_ac_list,
-    pub trans: *mut *mut cli_ac_node,
-    pub fail: *mut cli_ac_node,
+pub struct cli_ac_store {
+    pub bodies: cli_arena_t,
+    pub entries: cli_arena_t,
+    pub exts: cli_arena_t,
+    pub offsets: cli_arena_t,
+    pub reloff: cli_arena_t,
+    pub heads: cli_arena_t,
+    pub chains: cli_arena_t,
+    pub slots: cli_arena_t,
+    pub prefixes: cli_arena_t,
+    pub prefix_of: cli_arena_t,
+    pub customdata: *mut *mut ::std::os::raw::c_void,
+    pub ncustomdata: u32,
+    pub initialized: u8,
+    pub built: u8,
+    pub own_names: u8,
+    pub keys: cli_arena_t,
+    pub dedup: *mut ac_dedup,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -1038,6 +984,21 @@ pub struct cli_ac_result {
 }
 extern "C" {
     pub fn lsig_increment_subsig_match(mdata: *mut cli_ac_data, lsig_id: u32, subsig_id: u32);
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct cli_lsig_dedup {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct cli_lsig_store {
+    pub recs: cli_arena_t,
+    pub strings: cli_arena_t,
+    pub tdbs: cli_arena_t,
+    pub code: *mut *mut ::std::os::raw::c_void,
+    pub ncode: u32,
+    pub dedup: *mut cli_lsig_dedup,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -1058,20 +1019,17 @@ pub struct cli_bm_patt {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct cli_sz_hash {
-    pub hash_array: *mut u8,
-    pub virusnames: *mut *const ::std::os::raw::c_char,
-    pub items: u32,
+pub struct cli_hash_set {
+    pub recs: cli_arena_t,
+    pub sizes: cli_arena_t,
+    pub count: u32,
+    pub nsizes: u32,
+    pub compact: u8,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct cli_hash_patt {
-    pub sizehashes: [cli_htu32; 3usize],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct cli_hash_wild {
-    pub hashes: [cli_sz_hash; 3usize],
+    pub sets: [cli_hash_set; 3usize],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -1113,57 +1071,6 @@ pub struct cli_bcomp_comp {
     pub comp_symbol: ::std::os::raw::c_char,
     pub comp_value: i64,
 }
-pub const tdb_type_CLI_TDB_UINT: tdb_type = 0;
-pub const tdb_type_CLI_TDB_RANGE: tdb_type = 1;
-pub const tdb_type_CLI_TDB_STR: tdb_type = 2;
-pub const tdb_type_CLI_TDB_RANGE2: tdb_type = 3;
-pub const tdb_type_CLI_TDB_FTYPE: tdb_type = 4;
-pub const tdb_type_CLI_TDB_FTYPE_EXPR: tdb_type = 5;
-pub type tdb_type = ::std::os::raw::c_uint;
-pub use self::tdb_type as tdb_type_t;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct cli_lsig_tdb {
-    pub val: *mut u32,
-    pub range: *mut u32,
-    pub str_: *mut ::std::os::raw::c_char,
-    pub cnt: [tdb_type_t; 3usize],
-    pub subsigs: u32,
-    pub target: *const u32,
-    pub engine: *const u32,
-    pub nos: *const u32,
-    pub ep: *const u32,
-    pub filesize: *const u32,
-    pub container: *const u32,
-    pub handlertype: *const u32,
-    pub intermediates: *const u32,
-    pub icongrp1: *const ::std::os::raw::c_char,
-    pub icongrp2: *const ::std::os::raw::c_char,
-    pub macro_ptids: *mut u32,
-    pub mempool: *mut mpool_t,
-}
-pub const lsig_type_CLI_LSIG_NORMAL: lsig_type = 0;
-pub const lsig_type_CLI_YARA_NORMAL: lsig_type = 1;
-pub const lsig_type_CLI_YARA_OFFSET: lsig_type = 2;
-pub type lsig_type = ::std::os::raw::c_uint;
-pub use self::lsig_type as lsig_type_t;
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct cli_ac_lsig {
-    pub id: u32,
-    pub bc_idx: ::std::os::raw::c_uint,
-    pub type_: lsig_type_t,
-    pub flag: u8,
-    pub u: cli_ac_lsig__bindgen_ty_1,
-    pub virname: *mut ::std::os::raw::c_char,
-    pub tdb: cli_lsig_tdb,
-}
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union cli_ac_lsig__bindgen_ty_1 {
-    pub logic: *mut ::std::os::raw::c_char,
-    pub code_start: *mut u8,
-}
 pub type fuzzyhashmap_t = *mut ::std::os::raw::c_void;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -1179,21 +1086,14 @@ pub struct cli_matcher {
     pub bm_reloff_num: u32,
     pub bm_absoff_num: u32,
     pub hm: cli_hash_patt,
-    pub hwild: cli_hash_wild,
+    pub names: *mut cli_names,
     pub ac_partsigs: u32,
-    pub ac_nodes: u32,
-    pub ac_lists: u32,
     pub ac_patterns: u32,
     pub ac_lsigs: u32,
-    pub ac_lsigtable: *mut *mut cli_ac_lsig,
+    pub lsigs: cli_lsig_store,
     pub ac_lsig_always: *mut u32,
     pub ac_lsig_always_cnt: u32,
     pub ac_lsig_always_ready: u8,
-    pub ac_root: *mut cli_ac_node,
-    pub ac_nodetable: *mut *mut cli_ac_node,
-    pub ac_listtable: *mut *mut cli_ac_list,
-    pub ac_pattable: *mut *mut cli_ac_patt,
-    pub ac_reloff: *mut *mut cli_ac_patt,
     pub ac_reloff_num: u32,
     pub ac_absoff_num: u32,
     pub ac_mindepth: u8,
@@ -1209,9 +1109,7 @@ pub struct cli_matcher {
     pub bcomp_metatable: *mut *mut cli_bcomp_meta,
     pub fuzzy_hashmap: fuzzyhashmap_t,
     pub linked_bcs: u32,
-    pub trans_array: *mut *mut *mut cli_ac_node,
-    pub trans_cnt: usize,
-    pub trans_capacity: usize,
+    pub ac: cli_ac_store,
     pub mempool: *mut mpool_t,
 }
 #[repr(C)]
