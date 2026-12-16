@@ -60,6 +60,9 @@ typedef struct cli_ac_data {
     uint32_t ***offmatrix;
     uint32_t partsigs, lsigs, reloffsigs;
     uint32_t **lsigcnt;
+    uint8_t *lsig_hit;      /* per lsig: got a subsig match in this scan */
+    uint32_t *lsig_hits;    /* ids of those lsigs, in order of first match */
+    uint32_t lsig_hits_cnt;
     uint32_t **lsigsuboff_last, **lsigsuboff_first;
     struct cli_lsig_matches **lsig_matches;
     uint8_t *yr_matches;
@@ -145,6 +148,28 @@ cl_error_t cli_ac_addpatt(struct cli_matcher *root, struct cli_ac_patt *pattern)
  * This is and alternative to lsig_increment_subsig_match() for use in subsigs that don't have a specific offset,
  * like byte-compare subsigs and fuzzy-hash subsigs.
  */
+/* lsig_hit[id]: 0 = untouched in this scan, 1 = got a subsig match, 2 = offset rows ready, no match */
+static inline void lsig_prepare(struct cli_ac_data *mdata, uint32_t lsig_id)
+{
+    unsigned j;
+    if (mdata->lsig_hit && !mdata->lsig_hit[lsig_id]) {
+        for (j = 0; j < 64; j++) {
+            mdata->lsigsuboff_last[lsig_id][j]  = 0xfffffffe; /* CLI_OFF_NONE (matcher.h) */
+            mdata->lsigsuboff_first[lsig_id][j] = 0xfffffffe; /* CLI_OFF_NONE (matcher.h) */
+        }
+        mdata->lsig_hit[lsig_id] = 2;
+    }
+}
+
+static inline void lsig_mark_hit(struct cli_ac_data *mdata, uint32_t lsig_id)
+{
+    if (mdata->lsig_hit && mdata->lsig_hit[lsig_id] != 1) {
+        lsig_prepare(mdata, lsig_id);
+        mdata->lsig_hit[lsig_id]                 = 1;
+        mdata->lsig_hits[mdata->lsig_hits_cnt++] = lsig_id;
+    }
+}
+
 void lsig_increment_subsig_match(struct cli_ac_data *mdata, uint32_t lsig_id, uint32_t subsig_id);
 
 cl_error_t cli_ac_initdata(struct cli_ac_data *data, uint32_t partsigs, uint32_t lsigs, uint32_t reloffsigs, uint8_t tracklen);

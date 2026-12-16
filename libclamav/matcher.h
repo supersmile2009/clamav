@@ -146,6 +146,9 @@ struct cli_matcher {
     /* Extended Aho-Corasick */
     uint32_t ac_partsigs, ac_nodes, ac_lists, ac_patterns, ac_lsigs;
     struct cli_ac_lsig **ac_lsigtable;
+    uint32_t *ac_lsig_always; /* lsigs evaluated even without subsig hits, sorted; see cli_exp_eval */
+    uint32_t ac_lsig_always_cnt;
+    uint8_t ac_lsig_always_ready;
     struct cli_ac_node *ac_root, **ac_nodetable;
     struct cli_ac_list **ac_listtable;
     struct cli_ac_patt **ac_pattable;
@@ -346,6 +349,12 @@ cl_error_t cli_scan_desc(int desc, cli_ctx *ctx, cli_file_t ftype, bool filetype
  * @return cl_error_t
  */
 cl_error_t cli_scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, struct cli_matched_type **ftoffset, unsigned int acmode, struct cli_ac_result **acres);
+
+/**
+ * @brief Find the logical signatures of a root that cli_exp_eval() must evaluate after every scan: those that can
+ * match without any of their subsignatures matching (and YARA rules). Called once the root is compiled.
+ */
+cl_error_t cli_lsig_always_build(struct cli_matcher *root);
 
 /**
  * @brief Evaluate logical signatures and yara rules given the AC matching results

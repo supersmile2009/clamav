@@ -1401,7 +1401,7 @@ inline static int ac_findmatch(const unsigned char *buffer, uint32_t offset, uin
 
 cl_error_t cli_ac_initdata(struct cli_ac_data *data, uint32_t partsigs, uint32_t lsigs, uint32_t reloffsigs, uint8_t tracklen)
 {
-    unsigned int i, j;
+    unsigned int i;
 
     UNUSEDPARAM(tracklen);
 
@@ -1527,17 +1527,19 @@ cl_error_t cli_ac_initdata(struct cli_ac_data *data, uint32_t partsigs, uint32_t
             cli_errmsg("cli_ac_init: Can't allocate memory for data->lsigsuboff_(last|first)[0]\n");
             return CL_EMEM;
         }
-        for (j = 0; j < 64; j++) {
-            data->lsigsuboff_last[0][j]  = CLI_OFF_NONE;
-            data->lsigsuboff_first[0][j] = CLI_OFF_NONE;
-        }
+        /* The rows are set to CLI_OFF_NONE when an lsig is first used (lsig_prepare), not here: writing
+         * them all is lsigs * 512 bytes per scan, ~150 MB for the PE signatures. */
         for (i = 1; i < lsigs; i++) {
             data->lsigsuboff_last[i]  = data->lsigsuboff_last[0] + 64 * i;
             data->lsigsuboff_first[i] = data->lsigsuboff_first[0] + 64 * i;
-            for (j = 0; j < 64; j++) {
-                data->lsigsuboff_last[i][j]  = CLI_OFF_NONE;
-                data->lsigsuboff_first[i][j] = CLI_OFF_NONE;
-            }
+        }
+        data->lsig_hit  = (uint8_t *)calloc(lsigs, 1);
+        data->lsig_hits = (uint32_t *)malloc(lsigs * sizeof(uint32_t));
+        if (!data->lsig_hit || !data->lsig_hits) {
+            cli_errmsg("cli_ac_init: Can't allocate memory for data->lsig_hit(s)\n");
+            data->lsigs = lsigs;
+            cli_ac_freedata(data);
+            return CL_EMEM;
         }
     }
     for (i = 0; i < 32; i++)
@@ -1613,6 +1615,10 @@ void cli_ac_freedata(struct cli_ac_data *data)
         free(data->yr_matches);
         free(data->lsigcnt[0]);
         free(data->lsigcnt);
+        free(data->lsig_hit);
+        free(data->lsig_hits);
+        data->lsig_hit  = NULL;
+        data->lsig_hits = NULL;
         free(data->lsigsuboff_last[0]);
         free(data->lsigsuboff_last);
         free(data->lsigsuboff_first[0]);
@@ -1674,6 +1680,7 @@ inline static cl_error_t ac_addtype(struct cli_matched_type **list, cli_file_t t
 
 void lsig_increment_subsig_match(struct cli_ac_data *mdata, uint32_t lsig_id, uint32_t subsig_id)
 {
+    lsig_mark_hit(mdata, lsig_id);
     mdata->lsigcnt[lsig_id][subsig_id]++;
 }
 
@@ -1681,6 +1688,8 @@ cl_error_t lsig_sub_matched(const struct cli_matcher *root, struct cli_ac_data *
 {
     const struct cli_ac_lsig *ac_lsig = root->ac_lsigtable[lsig_id];
     const struct cli_lsig_tdb *tdb    = &ac_lsig->tdb;
+
+    lsig_mark_hit(mdata, lsig_id);
 
     if (realoff != CLI_OFF_NONE) {
         if (mdata->lsigsuboff_first[lsig_id][subsig_id] == CLI_OFF_NONE) {

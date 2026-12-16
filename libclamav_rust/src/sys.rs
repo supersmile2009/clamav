@@ -858,9 +858,10 @@ extern "C" {
     ) -> cl_error_t;
 }
 extern "C" {
+    #[doc = " @brief If the SCAN_HEURISTIC_EXCEEDS_MAX option is enabled, append a \"potentially unwanted\" indicator.\n\n There is no return value because the caller should select the appropriate \"CL_EMAX*\" error code regardless\n of whether or not an FP sig is found, or allmatch is enabled, or whatever.\n That is, the scan must not continue because of an FP sig.\n\n @param ctx       The scan context.\n @param virname   The name of the potentially unwanted indicator."]
     pub fn cli_append_potentially_unwanted_if_heur_exceedsmax(
         ctx: *mut cli_ctx,
-        vname: *mut ::std::os::raw::c_char,
+        virname: *mut ::std::os::raw::c_char,
     );
 }
 extern "C" {
@@ -940,6 +941,9 @@ pub struct cli_ac_data {
     pub lsigs: u32,
     pub reloffsigs: u32,
     pub lsigcnt: *mut *mut u32,
+    pub lsig_hit: *mut u8,
+    pub lsig_hits: *mut u32,
+    pub lsig_hits_cnt: u32,
     pub lsigsuboff_last: *mut *mut u32,
     pub lsigsuboff_first: *mut *mut u32,
     pub lsig_matches: *mut *mut cli_lsig_matches,
@@ -1033,7 +1037,6 @@ pub struct cli_ac_result {
     pub next: *mut cli_ac_result,
 }
 extern "C" {
-    #[doc = " @brief Increment the count for a subsignature of a logical signature.\n\n This is and alternative to lsig_increment_subsig_match() for use in subsigs that don't have a specific offset,\n like byte-compare subsigs and fuzzy-hash subsigs."]
     pub fn lsig_increment_subsig_match(mdata: *mut cli_ac_data, lsig_id: u32, subsig_id: u32);
 }
 #[repr(C)]
@@ -1070,18 +1073,6 @@ pub struct cli_hash_patt {
 pub struct cli_hash_wild {
     pub hashes: [cli_sz_hash; 3usize],
 }
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct pcre2_real_match_context_8 {
-    _unused: [u8; 0],
-}
-pub type pcre2_match_context_8 = pcre2_real_match_context_8;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct pcre2_real_code_8 {
-    _unused: [u8; 0],
-}
-pub type pcre2_code_8 = pcre2_real_code_8;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct cli_pcre_data {
@@ -1195,6 +1186,9 @@ pub struct cli_matcher {
     pub ac_patterns: u32,
     pub ac_lsigs: u32,
     pub ac_lsigtable: *mut *mut cli_ac_lsig,
+    pub ac_lsig_always: *mut u32,
+    pub ac_lsig_always_cnt: u32,
+    pub ac_lsig_always_ready: u8,
     pub ac_root: *mut cli_ac_node,
     pub ac_nodetable: *mut *mut cli_ac_node,
     pub ac_listtable: *mut *mut cli_ac_list,
@@ -1303,6 +1297,18 @@ pub struct phishcheck {
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct CACHE {
+    pub _address: u8,
+}
+pub type pcre2_code_8 = pcre2_real_code_8;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct pcre2_real_code_8 {
+    pub _address: u8,
+}
+pub type pcre2_match_context_8 = pcre2_real_match_context_8;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct pcre2_real_match_context_8 {
     pub _address: u8,
 }
 #[repr(C)]

@@ -1028,10 +1028,99 @@ static cl_error_t yara_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_a
 }
 #endif
 
+/* Finds the lsigs that can match without any subsig match (an expression like "0=0"), and the YARA rules.
+ * cli_exp_eval evaluates those after every scan, the others only when one of their subsigs matched. */
+cl_error_t cli_lsig_always_build(struct cli_matcher *root)
+{
+    uint32_t id, n = 0;
+    uint32_t zero[64] = {0};
+
+    root->ac_lsig_always     = NULL;
+    root->ac_lsig_always_cnt = 0;
+    if (!root->ac_lsigs)
+        goto done;
+    root->ac_lsig_always = MPOOL_MALLOC(root->mempool, root->ac_lsigs * sizeof(uint32_t));
+    if (!root->ac_lsig_always)
+        return CL_EMEM;
+    for (id = 0; id < root->ac_lsigs; id++) {
+        const struct cli_ac_lsig *lsig = root->ac_lsigtable[id];
+        if (lsig->type == CLI_LSIG_NORMAL) {
+            unsigned int cnt = 0;
+            uint64_t ids     = 0;
+            if (cli_ac_chklsig(lsig->u.logic, lsig->u.logic + strlen(lsig->u.logic), zero, &cnt, &ids, 0) != 1)
+                continue;
+        }
+        root->ac_lsig_always[n++] = id;
+    }
+    if (!n) {
+        MPOOL_FREE(root->mempool, root->ac_lsig_always);
+        root->ac_lsig_always = NULL;
+    } else {
+        /* shrink to what's used */
+        uint32_t *shrunk = MPOOL_REALLOC(root->mempool, root->ac_lsig_always, n * sizeof(uint32_t));
+        if (shrunk)
+            root->ac_lsig_always = shrunk;
+    }
+    root->ac_lsig_always_cnt = n;
+done:
+    root->ac_lsig_always_ready = 1;
+    cli_dbgmsg("cli_lsig_always_build: %u of %u lsigs evaluated without subsig matches\n", n, root->ac_lsigs);
+    return CL_SUCCESS;
+}
+
+static int cmp_u32(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static cl_error_t exp_eval_one(cli_ctx *ctx, struct cli_matcher *root, struct cli_ac_data *acdata, struct cli_target_info *target_info, uint32_t i)
+{
+    cl_error_t status = CL_SUCCESS;
+
+    lsig_prepare(acdata, i);
+    if (root->ac_lsigtable[i]->type == CLI_LSIG_NORMAL) {
+        status = lsig_eval(ctx, root, acdata, target_info, i);
+    }
+#ifdef HAVE_YARA
+    else if (root->ac_lsigtable[i]->type == CLI_YARA_NORMAL || root->ac_lsigtable[i]->type == CLI_YARA_OFFSET) {
+        status = yara_eval(ctx, root, acdata, target_info, i);
+    }
+#endif
+    return status;
+}
+
 cl_error_t cli_exp_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_ac_data *acdata, struct cli_target_info *target_info)
 {
     uint32_t i;
     cl_error_t status = CL_SUCCESS;
+
+    if (root->ac_lsig_always_ready && acdata->lsig_hits) {
+        /* Only the lsigs that got a subsig match plus those that can match without one, in id order as below.
+         * The others can't match, and reading them all touches every lsig after every scan. */
+        uint32_t a = 0, h = 0, n = 0, nhits = acdata->lsig_hits_cnt;
+        qsort(acdata->lsig_hits, nhits, sizeof(uint32_t), cmp_u32);
+        while (a < root->ac_lsig_always_cnt || h < nhits) {
+            if (h >= nhits || (a < root->ac_lsig_always_cnt && root->ac_lsig_always[a] < acdata->lsig_hits[h])) {
+                i = root->ac_lsig_always[a++];
+            } else {
+                i = acdata->lsig_hits[h++];
+                if (a < root->ac_lsig_always_cnt && root->ac_lsig_always[a] == i)
+                    a++;
+            }
+            status = exp_eval_one(ctx, root, acdata, target_info, i);
+            if (CL_SUCCESS != status)
+                break;
+            if (++n % 10 == 0) {
+                status = cli_checktimelimit(ctx);
+                if (CL_SUCCESS != status) {
+                    cli_dbgmsg("Exceeded scan time limit while evaluating logical and yara signatures (max: %u)\n", ctx->engine->maxscantime);
+                    break;
+                }
+            }
+        }
+        return status;
+    }
 
     for (i = 0; i < root->ac_lsigs; i++) {
         if (root->ac_lsigtable[i]->type == CLI_LSIG_NORMAL) {

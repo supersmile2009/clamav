@@ -487,6 +487,7 @@ cl_error_t cli_bcomp_scanbuf(const unsigned char *buffer, size_t buffer_length, 
             }
 
             /* grab the needed offset using from the last matched subsig offset matrix, i.e. the match performed above */
+            lsig_prepare(mdata, lsigid);
             if (mdata->lsigsuboff_last[lsigid]) {
                 offset = mdata->lsigsuboff_last[lsigid][ref_subsigid];
             } else {
@@ -523,6 +524,7 @@ cl_error_t cli_bcomp_scanbuf(const unsigned char *buffer, size_t buffer_length, 
         if (CL_VIRUS == bcomp_check) {
             /* check to see if we are being run in sigtool or not */
             if (bcomp->lsigid[0]) {
+                lsig_mark_hit(mdata, bcomp->lsigid[1]);
                 mdata->lsigcnt[bcomp->lsigid[1]][bcomp->lsigid[2]]++;
             } else {
                 /* Run by sigtool's --test-sigs feature without context of whole lsig or previous subsigs */

@@ -5734,6 +5734,8 @@ cl_error_t cl_engine_free(struct cl_engine *engine)
                     }
 
                     MPOOL_FREE(engine->mempool, root->ac_lsigtable);
+                    MPOOL_FREE(engine->mempool, root->ac_lsig_always);
+                    root->ac_lsig_always = NULL;
                     TASK_COMPLETE();
                 }
 
@@ -5910,6 +5912,8 @@ cl_error_t cl_engine_free(struct cl_engine *engine)
                 TASK_COMPLETE();
             }
             MPOOL_FREE(engine->mempool, root->ac_lsigtable);
+            MPOOL_FREE(engine->mempool, root->ac_lsig_always);
+            root->ac_lsig_always = NULL;
             TASK_COMPLETE();
         }
         cli_pcre_freetable(root);
@@ -6019,6 +6023,8 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
         if ((root = engine->root[i])) {
             if ((ret = cli_ac_buildtrie(root)))
                 return ret;
+            if ((ret = cli_lsig_always_build(root)))
+                return ret;
             TASK_COMPLETE();
 
             if ((ret = cli_pcre_build(root, engine->pcre_match_limit, engine->pcre_recmatch_limit, engine->dconf)))
@@ -6077,6 +6083,8 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
                 MPOOL_FREE(engine->mempool, root->ac_lsigtable[i]);
             }
             MPOOL_FREE(engine->mempool, root->ac_lsigtable);
+            MPOOL_FREE(engine->mempool, root->ac_lsig_always);
+            root->ac_lsig_always = NULL;
         }
 
         cli_pcre_freetable(root);
