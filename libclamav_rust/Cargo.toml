@@ -29,6 +29,8 @@ clam-sigutil = { git = "https://github.com/Cisco-Talos/clamav-signature-util", t
 tar = "0.4.43"
 md5 = "0.7.0"
 openssl = "0.10.70"
+openssl-sys = "0.9"
+foreign-types = "0.3"
 glob = "0.3.1"
 indexmap = "2.10.0"
 

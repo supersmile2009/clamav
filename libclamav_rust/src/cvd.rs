@@ -259,18 +259,12 @@ impl CVD {
             .seek(std::io::SeekFrom::Start(512))
             .map_err(|_| Error::Parse("Failed to seek past CVD header".to_string()))?;
 
-        let mut file_bytes = Vec::<u8>::new();
-        let bytes_read = self
-            .file
-            .read_to_end(&mut file_bytes)
-            .map_err(|_| Error::Parse("Failed to read CVD file".to_string()))?;
-
-        debug!("Read {} bytes from CVD file", bytes_read);
-
-        let mut archive: Archive<Box<dyn Read>> = if self.is_compressed {
-            tar::Archive::new(Box::new(GzDecoder::new(file_bytes.as_slice())))
+        // read as it's unpacked, rather than into memory first
+        let reader = BufReader::new(&self.file);
+        let mut archive: Archive<Box<dyn Read + '_>> = if self.is_compressed {
+            tar::Archive::new(Box::new(GzDecoder::new(reader)))
         } else {
-            tar::Archive::new(Box::new(BufReader::new(file_bytes.as_slice())))
+            tar::Archive::new(Box::new(reader))
         };
 
         archive
@@ -323,20 +317,29 @@ impl CVD {
     }
 
     pub fn verify_rsa_dsig(&mut self) -> Result<(), Error> {
-        let mut file_bytes = Vec::<u8>::new();
-
         self.file
             .seek(std::io::SeekFrom::Start(512))
             .map_err(|_| Error::Parse("Failed to seek past CVD header".to_string()))?;
 
-        let bytes_read = self
-            .file
-            .read_to_end(&mut file_bytes)
-            .map_err(|_| Error::Parse("Failed to read CVD file".to_string()))?;
+        // hashed as it's read, rather than read into memory first
+        let mut context = md5::Context::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut bytes_read = 0usize;
+        loop {
+            let n = self
+                .file
+                .read(&mut buf)
+                .map_err(|_| Error::Parse("Failed to read CVD file".to_string()))?;
+            if n == 0 {
+                break;
+            }
+            context.consume(&buf[..n]);
+            bytes_read += n;
+        }
 
         debug!("Read {} bytes from CVD file", bytes_read);
 
-        let digest = md5::compute(&file_bytes);
+        let digest = context.compute();
         let calculated_md5 = digest.as_slice();
         let calculated_md5 = hex::encode(calculated_md5);
 

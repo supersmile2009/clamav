@@ -32,7 +32,7 @@ use openssl::{
     pkey::{PKey, Private},
     stack::{self, Stack},
     x509::{
-        store::{X509Store, X509StoreBuilder},
+        store::{X509Store, X509StoreBuilder, X509StoreRef},
         X509,
     },
 };
@@ -390,16 +390,16 @@ pub fn verify_signed_file(
 ) -> Result<String, Error> {
     let signature_file: File = File::open(signature_file_path)?;
 
-    let mut signed_file: File = File::open(signed_file_path)?;
+    let signed_file: File = File::open(signed_file_path)?;
 
-    let mut file_data = Vec::<u8>::new();
-    let read_result = signed_file.read_to_end(&mut file_data);
-    if let Err(e) = read_result {
-        return Err(Error::CannotVerify(format!(
+    // Mapped, not read: a database is ~100 MB, and a heap copy of it would only raise the peak memory of every
+    // database load.
+    let file_data = crate::util::FileContents::new(&signed_file).map_err(|e| {
+        Error::CannotVerify(format!(
             "Error reading file '{:?}': {}",
             signed_file_path, e
-        )));
-    }
+        ))
+    })?;
 
     let reader = BufReader::new(signature_file);
 
@@ -463,7 +463,7 @@ pub fn verify_signed_file(
 
                 match *sig {
                     DigitalSig::Pkcs7(pkcs7) => {
-                        match verifier.verify(&file_data, &pkcs7) {
+                        match verifier.verify(file_data.as_slice(), &pkcs7) {
                             Ok(signer) => {
                                 return Ok(signer);
                             }
@@ -499,6 +499,42 @@ pub fn verify_signed_file(
     Err(Error::CannotVerify(
         "Unable to verify any digital signatures".to_string(),
     ))
+}
+
+/// Verify a PKCS7 signature over detached content.
+///
+/// Like `Pkcs7Ref::verify`, but without an output buffer: that one always gets a copy of all of the content, which
+/// for a signature database is ~100 MB (and twice that while the buffer grows), only to be thrown away.
+fn pkcs7_verify_detached(
+    pkcs7: &Pkcs7,
+    certs: &stack::StackRef<X509>,
+    store: &X509StoreRef,
+    data: &[u8],
+    flags: Pkcs7Flags,
+) -> Result<(), openssl::error::ErrorStack> {
+    use foreign_types::ForeignTypeRef;
+
+    let len = std::os::raw::c_int::try_from(data.len()).map_err(|_| openssl::error::ErrorStack::get())?;
+    // SAFETY: a read-only memory BIO over `data`, which outlives it; PKCS7_verify takes a NULL output.
+    unsafe {
+        let in_bio = openssl_sys::BIO_new_mem_buf(data.as_ptr() as *const std::os::raw::c_void, len);
+        if in_bio.is_null() {
+            return Err(openssl::error::ErrorStack::get());
+        }
+        let result = openssl_sys::PKCS7_verify(
+            pkcs7.as_ptr(),
+            certs.as_ptr(),
+            store.as_ptr(),
+            in_bio,
+            std::ptr::null_mut(),
+            flags.bits(),
+        );
+        openssl_sys::BIO_free_all(in_bio);
+        if result <= 0 {
+            return Err(openssl::error::ErrorStack::get());
+        }
+    }
+    Ok(())
 }
 
 pub struct Signer {
@@ -619,9 +655,8 @@ impl Verifier {
             // verify signature
             let certs = stack::Stack::new()?;
             let flags = Pkcs7Flags::DETACHED | Pkcs7Flags::BINARY | Pkcs7Flags::NOCRL;
-            let mut output = Vec::new();
 
-            let result = pkcs7.verify(&certs, &self.store, Some(data), Some(&mut output), flags);
+            let result = pkcs7_verify_detached(pkcs7, &certs, &self.store, data, flags);
 
             // get the signer's common name
             let signer = pkcs7.signers(&certs, flags)?;

@@ -224,3 +224,70 @@ pub unsafe extern "C" fn mkdir_w32(path: *const c_char, err: *mut *mut FFIError)
 
     true
 }
+
+/// The contents of a file, for code that wants them as one slice.
+///
+/// On Unix the file is mapped read-only: the data stays in the page cache, which the kernel can drop and read
+/// again, instead of being copied onto the heap. Elsewhere it is read into memory.
+pub struct FileContents {
+    #[cfg(unix)]
+    map: Option<(*mut libc::c_void, usize)>,
+    data: Vec<u8>,
+}
+
+impl FileContents {
+    pub fn new(file: &File) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+
+            let len = file.metadata()?.len() as usize;
+            if len > 0 {
+                let ptr = unsafe {
+                    libc::mmap(
+                        std::ptr::null_mut(),
+                        len,
+                        libc::PROT_READ,
+                        libc::MAP_PRIVATE,
+                        file.as_raw_fd(),
+                        0,
+                    )
+                };
+                if ptr != libc::MAP_FAILED {
+                    return Ok(FileContents {
+                        map: Some((ptr, len)),
+                        data: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        let mut data = Vec::new();
+        let mut reader = file;
+        std::io::Read::read_to_end(&mut reader, &mut data)?;
+        Ok(FileContents {
+            #[cfg(unix)]
+            map: None,
+            data,
+        })
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        #[cfg(unix)]
+        if let Some((ptr, len)) = self.map {
+            return unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
+        }
+        &self.data
+    }
+}
+
+impl Drop for FileContents {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some((ptr, len)) = self.map {
+            unsafe {
+                libc::munmap(ptr, len);
+            }
+        }
+    }
+}
