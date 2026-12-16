@@ -794,6 +794,7 @@ check_type_size("time_t"  SIZEOF_TIME_T)
 # Checks for library functions.
 include(CheckSymbolExists)
 check_symbol_exists(_Exit           "stdlib.h"      HAVE__EXIT)
+check_symbol_exists(malloc_trim     "malloc.h"      HAVE_MALLOC_TRIM)
 check_symbol_exists(accept4         "sys/types.h"   HAVE_ACCEPT4)
 check_symbol_exists(snprintf        "stdio.h"       HAVE_SNPRINTF)
 check_symbol_exists(stat64          "sys/stat.h"    HAVE_STAT64)

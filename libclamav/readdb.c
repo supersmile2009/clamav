@@ -29,6 +29,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef HAVE_MALLOC_TRIM
+#include <malloc.h>
+#endif
 #include <ctype.h>
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
@@ -6105,6 +6108,12 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
     TASK_COMPLETE();
 
     engine->dboptions |= CL_DB_COMPILED;
+
+#ifdef HAVE_MALLOC_TRIM
+    /* Loading frees a lot of temporary memory (database text, sort buffers, lookup tables); give it back
+     * rather than keeping it for the lifetime of the engine. */
+    malloc_trim(0);
+#endif
     return CL_SUCCESS;
 }
 

@@ -208,6 +208,9 @@
    MAP_PRIVATE. */
 #cmakedefine HAVE_MMAP 1
 
+/* Define to 1 if you have the `malloc_trim' function. */
+#cmakedefine HAVE_MALLOC_TRIM 1
+
 /* Define to 1 if you have the `poll' function. */
 #cmakedefine HAVE_POLL 1
 
