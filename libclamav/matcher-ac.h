@@ -229,13 +229,14 @@ struct cli_ac_offset {
 };
 
 #define AC_HEAD_PREFILTER 0x01 /* a single entry with an offset to check before comparing */
+#define AC_HEAD_CHAIN 0x02     /* more than one entry: see entries */
 
 /* The entries that share a body under one key. */
 struct cli_ac_head {
     uint32_t body;
-    uint32_t entries; /* count == 1: the entry id; else the index of the first of count ids in the chains */
+    uint32_t entries; /* the entry id; with AC_HEAD_CHAIN, the index in the chains of their count (up to ~100k
+                       * for some official subsignatures), followed by their ids */
     uint32_t check;   /* the bytes after the key, as far as they are plain (checklen of them), byte i << 8*i */
-    uint32_t count;   /* entries sharing the body: up to ~100k for some official subsignatures */
     uint16_t partno;  /* lowest partno of its entries */
     uint8_t checklen;
     uint8_t flags; /* AC_HEAD_* */

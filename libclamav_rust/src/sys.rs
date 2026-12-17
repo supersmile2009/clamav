@@ -1025,11 +1025,13 @@ pub struct cli_hash_set {
     pub count: u32,
     pub nsizes: u32,
     pub compact: u8,
+    pub keylen: u8,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct cli_hash_patt {
     pub sets: [cli_hash_set; 3usize],
+    pub full: u8,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

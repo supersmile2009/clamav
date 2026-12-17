@@ -547,21 +547,35 @@ static int ac_key_cmp(const void *a, const void *b)
     return ka->entry < kb->entry ? -1 : (ka->entry > kb->entry);
 }
 
+/* A head while the index is built. */
+struct ac_head_build {
+    struct cli_ac_head h;
+    uint32_t count; /* its entries */
+    uint32_t first; /* its first entry id */
+};
+
 /* Heads in a slot as the matcher walks them: lowest partno first (it stops at the first it can't use yet), then
  * longer chains, then as loaded. */
-static int ac_head_cmp(const void *arg, const void *a, const void *b)
+static int ac_head_cmp(const void *a, const void *b)
 {
-    const struct cli_matcher *root = arg;
-    const struct cli_ac_head *ha = a, *hb = b;
-    uint32_t ea, eb;
+    const struct ac_head_build *ha = a, *hb = b;
 
-    if (ha->partno != hb->partno)
-        return ha->partno < hb->partno ? -1 : 1;
+    if (ha->h.partno != hb->h.partno)
+        return ha->h.partno < hb->h.partno ? -1 : 1;
     if (ha->count != hb->count)
         return ha->count > hb->count ? -1 : 1;
-    ea = ha->count == 1 ? ha->entries : ((const uint32_t *)root->ac.chains.base)[ha->entries];
-    eb = hb->count == 1 ? hb->entries : ((const uint32_t *)root->ac.chains.base)[hb->entries];
-    return ea < eb ? -1 : (ea > eb);
+    return ha->first < hb->first ? -1 : (ha->first > hb->first);
+}
+
+static inline uint32_t ac_head_count(const uint32_t *chains, const struct cli_ac_head *head)
+{
+    return (head->flags & AC_HEAD_CHAIN) ? chains[head->entries] : 1;
+}
+
+/* entry c of a head */
+static inline uint32_t ac_head_entry(const uint32_t *chains, const struct cli_ac_head *head, uint32_t c)
+{
+    return (head->flags & AC_HEAD_CHAIN) ? chains[head->entries + 1 + c] : head->entries;
 }
 
 static void ac_head_check(const struct cli_matcher *root, struct cli_ac_head *head)
@@ -589,8 +603,7 @@ static void ac_head_flags(const struct cli_matcher *root, struct cli_ac_head *he
     struct cli_ac_entry ev, *e = &ev;
     const struct cli_ac_offset *o;
 
-    head->flags = 0;
-    if (head->count != 1)
+    if (head->flags & AC_HEAD_CHAIN)
         return;
     cli_ac_entry_get(root, head->entries, &ev);
     o = ac_entry_offset(root, e);
@@ -607,7 +620,7 @@ cl_error_t cli_ac_buildtrie(struct cli_matcher *root)
     uint32_t *prefix_of;
     uint32_t nslots = 0, nbodies;
     cl_error_t ret  = CL_EMEM;
-    struct cli_ac_head *slot_heads = NULL;
+    struct ac_head_build *slot_heads = NULL;
     size_t slot_heads_cap          = 0;
 
     if (!root)
@@ -668,27 +681,33 @@ cl_error_t cli_ac_buildtrie(struct cli_matcher *root)
             ;
         while (i < slot_end) {
             size_t j;
+            struct ac_head_build *hb;
             struct cli_ac_head *head;
             for (j = i; j < slot_end && keys[j].body == keys[i].body; j++)
                 ;
             if (nheads == slot_heads_cap) {
                 size_t cap               = slot_heads_cap ? slot_heads_cap * 2 : 64;
-                struct cli_ac_head *grow = realloc(slot_heads, cap * sizeof(*slot_heads));
+                struct ac_head_build *grow = realloc(slot_heads, cap * sizeof(*slot_heads));
                 if (!grow)
                     goto done;
                 slot_heads     = grow;
                 slot_heads_cap = cap;
             }
-            head = &slot_heads[nheads++];
-            memset(head, 0, sizeof(*head));
+            hb = &slot_heads[nheads++];
+            memset(hb, 0, sizeof(*hb));
+            head         = &hb->h;
+            hb->count    = (uint32_t)(j - i);
+            hb->first    = keys[i].entry;
             head->body   = keys[i].body;
-            head->count  = (uint32_t)(j - i);
             head->partno = (uint16_t)keys[i].partno;
-            if (head->count == 1) {
+            if (hb->count == 1) {
                 head->entries = keys[i].entry;
             } else {
                 size_t k;
+                head->flags |= AC_HEAD_CHAIN;
                 head->entries = (uint32_t)(ac->chains.used / sizeof(uint32_t));
+                if (CL_SUCCESS != cli_arena_append(&ac->chains, &hb->count, sizeof(uint32_t), 4, NULL))
+                    goto done;
                 for (k = i; k < j; k++)
                     if (CL_SUCCESS != cli_arena_append(&ac->chains, &keys[k].entry, sizeof(uint32_t), 4, NULL))
                         goto done;
@@ -698,13 +717,13 @@ cl_error_t cli_ac_buildtrie(struct cli_matcher *root)
             i = j;
         }
         if (nheads > 1)
-            cli_qsort_r(slot_heads, nheads, sizeof(*slot_heads), ac_head_cmp, root);
+            cli_qsort(slot_heads, nheads, sizeof(*slot_heads), ac_head_cmp);
 
         slot_start_head = (uint32_t)(ac->heads.used / sizeof(struct cli_ac_head));
         if (CL_SUCCESS != cli_arena_append(&ac->slots, &slot_start_head, sizeof(uint32_t), 4, NULL))
             goto done;
         for (h = 0; h < nheads; h++)
-            if (CL_SUCCESS != cli_arena_append(&ac->heads, &slot_heads[h], sizeof(slot_heads[h]), 4, NULL))
+            if (CL_SUCCESS != cli_arena_append(&ac->heads, &slot_heads[h].h, sizeof(slot_heads[h].h), 4, NULL))
                 goto done;
         nslots++;
     }
@@ -2030,7 +2049,7 @@ cl_error_t cli_ac_scanbuff(
                 }
 
                 cli_ac_body_get(root, head->body, &body);
-                cli_ac_entry_get(root, head->count == 1 ? head->entries : chains[head->entries], &ptv);
+                cli_ac_entry_get(root, ac_head_entry(chains, head, 0), &ptv);
                 hoff = ac_entry_offset(root, pt);
                 if (head->flags & AC_HEAD_PREFILTER) {
                     if (hoff->offset_min == CLI_OFF_NONE)
@@ -2047,8 +2066,9 @@ cl_error_t cli_ac_scanbuff(
                 }
 
                 if (ac_findmatch(buffer, bp, offset + bp, length, &body, &matchstart, &matchend)) {
-                    for (c = 0; c < head->count; c++) {
-                        cli_ac_entry_get(root, head->count == 1 ? head->entries : chains[head->entries + c], &ptv);
+                    uint32_t count = ac_head_count(chains, head);
+                    for (c = 0; c < count; c++) {
+                        cli_ac_entry_get(root, ac_head_entry(chains, head, c), &ptv);
                         off = ac_entry_offset(root, pt);
                         if (pt->partno > mdata->min_partno)
                             break;

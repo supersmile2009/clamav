@@ -250,7 +250,7 @@ static int hm_rec_cmp(const void *hlen, const void *a, const void *b)
 }
 
 /* records once grouped by size: name id, hash */
-#define HM_CREC_SIZE(hlen) (4 + (hlen))
+#define HM_CREC_SIZE(keylen) (4 + (keylen))
 #define HM_CREC_NAME(rec) (((const uint32_t *)(rec))[0])
 #define HM_CREC_HASH(rec) ((const uint8_t *)(rec) + 4)
 
@@ -270,6 +270,7 @@ void hm_flush(struct cli_matcher *root)
     for (type = CLI_HASH_MD5; type < CLI_HASH_AVAIL_TYPES; type++) {
         struct cli_hash_set *set = &root->hm.sets[type];
         size_t hlen              = cli_hash_len(type);
+        size_t keylen            = (root->hm.full || hlen < CLI_HM_KEYLEN) ? hlen : CLI_HM_KEYLEN;
         uint32_t i;
 
         if (set->compact || !set->count) {
@@ -284,7 +285,7 @@ void hm_flush(struct cli_matcher *root)
             const uint8_t *rec = set->recs.base + (size_t)i * HM_REC_SIZE(hlen);
             uint32_t size      = HM_REC_SZ(rec), name = HM_REC_NAME(rec);
             uint8_t hash[CLI_HASHLEN_MAX];
-            uint8_t *crec = set->recs.base + (size_t)i * HM_CREC_SIZE(hlen);
+            uint8_t *crec = set->recs.base + (size_t)i * HM_CREC_SIZE(keylen);
 
             if (!set->nsizes || ((const struct hm_size *)set->sizes.base)[set->nsizes - 1].size != size) {
                 struct hm_size grp;
@@ -298,9 +299,10 @@ void hm_flush(struct cli_matcher *root)
             }
             memcpy(hash, HM_REC_HASH(rec), hlen);
             memcpy(crec, &name, 4);
-            memcpy(crec + 4, hash, hlen);
+            memcpy(crec + 4, hash, keylen);
         }
-        cli_arena_truncate(&set->recs, (size_t)set->count * HM_CREC_SIZE(hlen));
+        cli_arena_truncate(&set->recs, (size_t)set->count * HM_CREC_SIZE(keylen));
+        set->keylen  = (uint8_t)keylen;
         set->compact = 1;
         cli_arena_seal(&set->recs);
         cli_arena_trim(&set->sizes);
@@ -354,7 +356,6 @@ static cl_error_t hm_scan(const uint8_t *digest, uint32_t size, const char **vir
 {
     const struct cli_hash_set *set;
     const struct hm_size *grp;
-    size_t hlen;
     uint32_t lo, hi;
 
     if (!digest || !root || type >= CLI_HASH_AVAIL_TYPES)
@@ -363,12 +364,11 @@ static cl_error_t hm_scan(const uint8_t *digest, uint32_t size, const char **vir
     if (!set->compact || !(grp = hm_size_group(set, size, &hi)))
         return CL_CLEAN;
 
-    hlen = cli_hash_len(type);
-    lo   = grp->first;
+    lo = grp->first;
     while (lo < hi) {
         uint32_t mid       = lo + (hi - lo) / 2;
-        const uint8_t *rec = set->recs.base + (size_t)mid * HM_CREC_SIZE(hlen);
-        int cmp            = memcmp(HM_CREC_HASH(rec), digest, hlen);
+        const uint8_t *rec = set->recs.base + (size_t)mid * HM_CREC_SIZE(set->keylen);
+        int cmp            = memcmp(HM_CREC_HASH(rec), digest, set->keylen);
         if (!cmp) {
             if (virname)
                 *virname = cli_names_get(root->names, HM_CREC_NAME(rec));

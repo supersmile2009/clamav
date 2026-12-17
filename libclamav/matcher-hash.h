@@ -47,10 +47,17 @@ struct cli_hash_set {
     uint32_t count;
     uint32_t nsizes;
     uint8_t compact; /* sorted and grouped by size */
+    uint8_t keylen;  /* once compact: hash bytes kept per record */
 };
+
+/* Detection hashes keep only their first CLI_HM_KEYLEN bytes once loaded: a lookup is then a match on 64 bits
+ * of a cryptographic hash, which takes a deliberate 64-bit second preimage to fake. The false positive (allow
+ * list) hashes keep all their bytes, as a wrong match there would let a file through. */
+#define CLI_HM_KEYLEN 8
 
 struct cli_hash_patt {
     struct cli_hash_set sets[CLI_HASH_AVAIL_TYPES];
+    uint8_t full; /* keep whole hashes */
 };
 
 /**
