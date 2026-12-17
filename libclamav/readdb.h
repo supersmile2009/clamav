@@ -207,6 +207,13 @@ cl_error_t readdb_parse_ldb_subsignature(struct cli_matcher *root, const char *v
 
 cl_error_t cli_load(const char *filename, struct cl_engine *engine, unsigned int *signo, unsigned int options, struct cli_dbio *dbio, void *sign_verifier);
 
+/* on-demand PE signatures (lazysigs.c) */
+int cli_load_skips_target(const struct cl_engine *engine, unsigned int target);
+cl_error_t cli_load_pe_sigs(struct cl_engine *engine, const char *path, unsigned int dboptions, unsigned int *signo);
+cl_error_t cli_load_bc_lsig(struct cl_engine *engine, const char *lsig, unsigned int bc_idx, unsigned int options, unsigned int *signo);
+cl_error_t cli_compile_pe_sigs(struct cl_engine *engine);
+void cli_free_pe_sigs(struct cl_engine *engine);
+
 char *cli_dbgets(char *buff, unsigned int size, FILE *fs, struct cli_dbio *dbio);
 
 cl_error_t cli_initroots(struct cl_engine *engine, unsigned int options);

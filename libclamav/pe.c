@@ -65,6 +65,7 @@
 #include "clamav.h"
 #include "others.h"
 #include "pe.h"
+#include "lazysigs.h"
 #include "petite.h"
 #include "fsg.h"
 #include "spin.h"
@@ -2728,7 +2729,21 @@ static void add_section_info(cli_ctx *ctx, struct cli_exe_section *s)
     json_object_array_add(sections, section);
 }
 
+static int scanpe(cli_ctx *ctx);
+
 int cli_scanpe(cli_ctx *ctx)
+{
+    int ret;
+
+    /* the PE section and import hashes may be loaded on demand: the scan waits for them, and fails if they fail */
+    if (CL_SUCCESS != (ret = cli_pe_sigs_acquire((struct cl_engine *)ctx->engine)))
+        return ret;
+    ret = scanpe(ctx);
+    cli_pe_sigs_release((struct cl_engine *)ctx->engine);
+    return ret;
+}
+
+static int scanpe(cli_ctx *ctx)
 {
     uint8_t polipos = 0;
     char epbuff[4096], *tempfile;

@@ -770,6 +770,15 @@ cl_error_t cl_engine_set_num(struct cl_engine *engine, enum cl_engine_field fiel
         case CL_ENGINE_KEEPTMP:
             engine->keeptmp = num;
             break;
+        case CL_ENGINE_PE_SIGS_IDLE:
+            if (engine->dboptions & CL_DB_COMPILED) {
+                cli_errmsg("cl_engine_set_num: CL_ENGINE_PE_SIGS_IDLE can't be changed after the engine is compiled\n");
+                return CL_EARG;
+            }
+            if (num > UINT32_MAX)
+                return CL_EARG;
+            engine->pe_sigs_idle = (uint32_t)num;
+            break;
         case CL_ENGINE_TMPDIR_RECURSION:
             if (num)
                 engine->engine_options |= ENGINE_OPTIONS_TMPDIR_RECURSION;
@@ -937,6 +946,8 @@ long long cl_engine_get_num(const struct cl_engine *engine, enum cl_engine_field
             return engine->ac_maxdepth;
         case CL_ENGINE_KEEPTMP:
             return engine->keeptmp;
+        case CL_ENGINE_PE_SIGS_IDLE:
+            return engine->pe_sigs_idle;
         case CL_ENGINE_TMPDIR_RECURSION:
             return engine->engine_options & ENGINE_OPTIONS_TMPDIR_RECURSION;
         case CL_ENGINE_FORCETODISK:
@@ -1093,6 +1104,7 @@ struct cl_settings *cl_engine_settings_copy(const struct cl_engine *engine)
     settings->cb_file_props                  = engine->cb_file_props;
     settings->engine_options                 = engine->engine_options;
     settings->cache_size                     = engine->cache_size;
+    settings->pe_sigs_idle                   = engine->pe_sigs_idle;
 
     settings->cb_stats_add_sample      = engine->cb_stats_add_sample;
     settings->cb_stats_remove_sample   = engine->cb_stats_remove_sample;
@@ -1138,6 +1150,7 @@ cl_error_t cl_engine_settings_apply(struct cl_engine *engine, const struct cl_se
     engine->bytecode_mode       = settings->bytecode_mode;
     engine->engine_options      = settings->engine_options;
     engine->cache_size          = settings->cache_size;
+    engine->pe_sigs_idle        = settings->pe_sigs_idle;
 
     if (engine->tmpdir)
         MPOOL_FREE(engine->mempool, engine->tmpdir);

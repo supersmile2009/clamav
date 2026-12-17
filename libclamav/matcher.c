@@ -40,6 +40,7 @@
 #include "matcher-pcre.h"
 #include "filetypes.h"
 #include "matcher.h"
+#include "lazysigs.h"
 #include "pe.h"
 #include "elf.h"
 #include "execs.h"
@@ -260,7 +261,34 @@ static inline cl_error_t matcher_run(const struct cli_matcher *root,
     return ret;
 }
 
+/* Whether a file type is matched with the signatures that can be loaded on demand (lazysigs.h). */
+static int ftype_uses_lazy_root(cli_file_t ftype)
+{
+    unsigned int j;
+
+    for (j = 0; j < cli_mtargets[CLI_LAZY_ROOT].target_count; ++j)
+        if (cli_mtargets[CLI_LAZY_ROOT].target[j] == ftype)
+            return 1;
+    return 0;
+}
+
+static cl_error_t scan_buff(const unsigned char *buffer, uint32_t length, uint32_t offset, cli_ctx *ctx, cli_file_t ftype, struct cli_ac_data **acdata);
+
 cl_error_t cli_scan_buff(const unsigned char *buffer, uint32_t length, uint32_t offset, cli_ctx *ctx, cli_file_t ftype, struct cli_ac_data **acdata)
+{
+    cl_error_t ret;
+    int lazy = ctx->engine && ftype != CL_TYPE_ANY && ftype_uses_lazy_root(ftype);
+
+    /* the signatures for this type may be loaded on demand: the scan waits for them, and fails if they fail */
+    if (lazy && CL_SUCCESS != (ret = cli_pe_sigs_acquire((struct cl_engine *)ctx->engine)))
+        return ret;
+    ret = scan_buff(buffer, length, offset, ctx, ftype, acdata);
+    if (lazy)
+        cli_pe_sigs_release((struct cl_engine *)ctx->engine);
+    return ret;
+}
+
+static cl_error_t scan_buff(const unsigned char *buffer, uint32_t length, uint32_t offset, cli_ctx *ctx, cli_file_t ftype, struct cli_ac_data **acdata)
 {
     cl_error_t ret = CL_CLEAN;
     unsigned int i = 0, j = 0;
@@ -1157,7 +1185,23 @@ cl_error_t cli_exp_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_ac_da
     return status;
 }
 
+static cl_error_t scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, struct cli_matched_type **ftoffset, unsigned int acmode, struct cli_ac_result **acres);
+
 cl_error_t cli_scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, struct cli_matched_type **ftoffset, unsigned int acmode, struct cli_ac_result **acres)
+{
+    cl_error_t ret;
+    int lazy = ctx->engine && ftype != CL_TYPE_ANY && ftype_uses_lazy_root(ftype);
+
+    /* the signatures for this type may be loaded on demand: the scan waits for them, and fails if they fail */
+    if (lazy && CL_SUCCESS != (ret = cli_pe_sigs_acquire((struct cl_engine *)ctx->engine)))
+        return ret;
+    ret = scan_fmap(ctx, ftype, filetype_only, ftoffset, acmode, acres);
+    if (lazy)
+        cli_pe_sigs_release((struct cl_engine *)ctx->engine);
+    return ret;
+}
+
+static cl_error_t scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, struct cli_matched_type **ftoffset, unsigned int acmode, struct cli_ac_result **acres)
 {
     const unsigned char *buff;
     cl_error_t ret = CL_CLEAN, type = CL_CLEAN;

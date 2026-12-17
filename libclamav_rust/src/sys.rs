@@ -763,9 +763,17 @@ pub struct cli_names {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct cli_lazy_sigs {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct cl_engine {
     pub refcount: u32,
     pub names: *mut cli_names,
+    pub lazy: *mut cli_lazy_sigs,
+    pub pe_sigs_idle: u32,
+    pub load_scope: u8,
     pub sdb: u32,
     pub dboptions: u32,
     pub dbversion: [u32; 2usize],

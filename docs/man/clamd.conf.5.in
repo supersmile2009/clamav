@@ -277,6 +277,11 @@ should perform a database check.
 .br
 Default: 600
 .TP
+\fBPESignaturesIdleTimeout NUMBER\fR
+Load the signatures for Windows executables (PE files, about two thirds of the engine's memory) when a scan first needs them, and free them again once clamd scanned nothing (any file, not just PE files) for this many seconds. Files are matched against them exactly as when they're always loaded; the first PE file after a pause waits while they load (about 10-15 seconds for the official databases). 0 keeps them loaded.
+.br
+Default: 1800 (30 minutes)
+.TP
 \fBConcurrentDatabaseReload BOOL\fR
 Enable non-blocking (multi-threaded/concurrent) database reloads. This feature will temporarily load a second scanning engine while scanning continues using the first engine. Once loaded, the new engine takes over. The old engine is removed as soon as all scans using the old engine have completed. This feature requires more RAM, so this option is provided in case users are willing to block scans during reload in exchange for lower RAM requirements.
 .br

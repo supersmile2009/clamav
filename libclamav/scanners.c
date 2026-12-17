@@ -58,6 +58,7 @@
 #include "others.h"
 #include "dconf.h"
 #include "scanners.h"
+#include "lazysigs.h"
 #include "matcher-ac.h"
 #include "matcher-bm.h"
 #include "matcher.h"
@@ -5893,7 +5894,49 @@ cl_error_t cli_magic_scan_buff(const void *buffer, size_t length, cli_ctx *ctx, 
  *                            Otherwise a CL_E* error code.
  *                            Does NOT return CL_VIRUS for a signature match. Check the `verdict_out` parameter instead.
  */
+static cl_error_t scan_common_impl(
+    cl_fmap_t *map,
+    const char *filepath,
+    cl_verdict_t *verdict_out,
+    const char **last_alert_out,
+    uint64_t *scanned_out,
+    const struct cl_engine *engine,
+    struct cl_scan_options *scanoptions,
+    void *context,
+    const char *hash_hint,
+    char **hash_out,
+    const char *hash_alg,
+    const char *file_type_hint,
+    char **file_type_out);
+
+/* Every scan, whatever it finds, keeps the signatures loaded on demand (lazysigs.h) for a while. */
 static cl_error_t scan_common(
+    cl_fmap_t *map,
+    const char *filepath,
+    cl_verdict_t *verdict_out,
+    const char **last_alert_out,
+    uint64_t *scanned_out,
+    const struct cl_engine *engine,
+    struct cl_scan_options *scanoptions,
+    void *context,
+    const char *hash_hint,
+    char **hash_out,
+    const char *hash_alg,
+    const char *file_type_hint,
+    char **file_type_out)
+{
+    cl_error_t ret;
+
+    if (engine)
+        cli_lazy_scan_begin((struct cl_engine *)engine);
+    ret = scan_common_impl(map, filepath, verdict_out, last_alert_out, scanned_out, engine, scanoptions, context,
+                           hash_hint, hash_out, hash_alg, file_type_hint, file_type_out);
+    if (engine)
+        cli_lazy_scan_end((struct cl_engine *)engine);
+    return ret;
+}
+
+static cl_error_t scan_common_impl(
     cl_fmap_t *map,
     const char *filepath,
     cl_verdict_t *verdict_out,

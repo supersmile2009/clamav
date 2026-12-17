@@ -344,6 +344,8 @@ enum cl_engine_field {
     CL_ENGINE_PE_DUMPCERTS,        /** uint32_t */
     CL_ENGINE_CVDCERTSDIR,         /** (char *) */
     CL_ENGINE_TMPDIR_RECURSION,    /** uint32_t */
+    CL_ENGINE_PE_SIGS_IDLE,        /** uint32_t: load the PE signatures when a scan first needs them, and let
+                                    * cl_engine_release_idle() free them after this many seconds without any scan; 0: always loaded */
     CL_ENGINE_FIPS_LIMITS,         /** uint32_t */
 };
 
@@ -491,6 +493,16 @@ extern cl_error_t cl_engine_addref(struct cl_engine *engine);
  * @return cl_error_t   CL_ENULLARG null arguments were provided.
  */
 extern cl_error_t cl_engine_free(struct cl_engine *engine);
+
+/**
+ * @brief Free what the engine loads on demand (see CL_ENGINE_PE_SIGS_IDLE) when it wasn't used for that long.
+ *
+ * Call it periodically, while the engine is in use, from any thread.
+ *
+ * @param engine    An initialized scan engine.
+ * @return cl_error_t   CL_SUCCESS if something was freed, CL_BREAK if not.
+ */
+extern cl_error_t cl_engine_release_idle(struct cl_engine *engine);
 
 /* ----------------------------------------------------------------------------
  * ClamAV File Map Abstraction Public API.

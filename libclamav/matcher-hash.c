@@ -25,6 +25,7 @@
 #include "matcher.h"
 #include "others.h"
 #include "names.h"
+#include "lazysigs.h"
 #include "str.h"
 
 const char *cli_hash_name(cli_hash_type_t type)
@@ -212,11 +213,13 @@ cl_error_t hm_addhash_bin(struct cl_engine *engine, hash_purpose_t purpose, cons
             engine->hm_imp = root;
         } else if (purpose == HASH_PURPOSE_WHOLE_FILE_FP_CHECK) {
             engine->hm_fp = root;
+            root->hm.full = 1;
         }
     }
-    root->names = engine->names;
+    if (!root->names)
+        root->names = cli_lazy_load_names(engine);
 
-    if (virusname && CL_SUCCESS != (ret = cli_names_add(engine->names, virusname, official, &name)))
+    if (virusname && CL_SUCCESS != (ret = cli_names_add(root->names, virusname, official, &name)))
         return ret;
 
     set = &root->hm.sets[type];

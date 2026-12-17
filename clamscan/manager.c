@@ -1571,6 +1571,15 @@ int scanmanager(const struct optstruct *opts)
         }
     }
 
+    /* PE signatures loaded when the first PE file needs them (never freed again here) */
+    if (optget(opts, "pe-sigs-on-demand")->enabled) {
+        if ((ret = cl_engine_set_num(engine, CL_ENGINE_PE_SIGS_IDLE, 3600))) {
+            logg(LOGG_ERROR, "cl_engine_set_num(CL_ENGINE_PE_SIGS_IDLE) failed: %s\n", cl_strerror(ret));
+            ret = 2;
+            goto done;
+        }
+    }
+
     cvdcertsdir = optget(opts, "cvdcertsdir")->strarg;
     if (NULL != cvdcertsdir) {
         // Command line option must override the engine defaults

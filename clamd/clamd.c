@@ -592,6 +592,15 @@ int main(int argc, char **argv)
             }
         }
 
+        /* PE signatures on demand */
+        if ((opt = optget(opts, "PESignaturesIdleTimeout"))->numarg > 0) {
+            if ((ret = cl_engine_set_num(engine, CL_ENGINE_PE_SIGS_IDLE, opt->numarg))) {
+                logg(LOGG_ERROR, "cl_engine_set_num(CL_ENGINE_PE_SIGS_IDLE) failed: %s\n", cl_strerror(ret));
+                ret = 1;
+                break;
+            }
+        }
+
         cvdcertsdir = optget(opts, "cvdcertsdir")->strarg;
         if (NULL != cvdcertsdir) {
             // Config option must override the engine defaults

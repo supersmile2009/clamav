@@ -924,6 +924,8 @@ int recvloop(int *socketds, unsigned nsockets, struct cl_engine *engine, unsigne
     struct fd_data *fds           = &acceptdata.recv_fds;
     time_t start_time, current_time;
     unsigned int selfchk;
+    unsigned int pe_sigs_idle;
+    int poll_timeout;
     threadpool_t *thr_pool;
 
     // Initial sockets will be closed in clamd.c
@@ -1402,6 +1404,14 @@ int recvloop(int *socketds, unsigned nsockets, struct cl_engine *engine, unsigne
     }
 
     selfchk = optget(opts, "SelfCheck")->numarg;
+    /* wake often enough to free on-demand signatures in time (at most a quarter of their timeout late) */
+    pe_sigs_idle = optget(opts, "PESignaturesIdleTimeout")->numarg;
+    poll_timeout = selfchk ? (int)selfchk : -1;
+    if (pe_sigs_idle) {
+        int wake = pe_sigs_idle / 4 > 0 ? (int)(pe_sigs_idle / 4) : 1;
+        if (poll_timeout < 0 || wake < poll_timeout)
+            poll_timeout = wake;
+    }
     if (!selfchk) {
         logg(LOGG_INFO, "Self checking disabled.\n");
     } else {
@@ -1584,7 +1594,7 @@ int recvloop(int *socketds, unsigned nsockets, struct cl_engine *engine, unsigne
         /* signal that we can accept more connections */
         if (fds->nfds <= (unsigned)max_queue)
             pthread_cond_signal(&acceptdata.cond_nfds);
-        new_sd = fds_poll_recv(fds, selfchk ? (int)selfchk : -1, 1, event_wake_recv);
+        new_sd = fds_poll_recv(fds, poll_timeout, 1, event_wake_recv);
 #ifdef _WIN32
         ResetEvent(event_wake_recv);
 #else
@@ -1749,6 +1759,10 @@ int recvloop(int *socketds, unsigned nsockets, struct cl_engine *engine, unsigne
             if (!logg_file && (opt = optget(opts, "LogFile"))->enabled)
                 logg_file = opt->strarg;
         }
+
+        /* PE signatures unused for long enough */
+        if (pe_sigs_idle)
+            (void)cl_engine_release_idle(engine);
 
         /* SelfCheck */
         if (selfchk) {

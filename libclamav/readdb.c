@@ -64,6 +64,7 @@
 #include "matcher.h"
 #include "others.h"
 #include "names.h"
+#include "lazysigs.h"
 #include "str.h"
 #include "dconf.h"
 #include "filetypes.h"
@@ -981,6 +982,8 @@ cl_error_t cli_add_content_match_pattern(struct cli_matcher *root, const char *v
     return CL_SUCCESS;
 }
 
+static int load_scope(const struct cl_engine *engine);
+
 cl_error_t cli_initroots(struct cl_engine *engine, unsigned int options)
 {
     int i, ret;
@@ -990,6 +993,9 @@ cl_error_t cli_initroots(struct cl_engine *engine, unsigned int options)
     cli_dbgmsg("Initializing engine matching structures\n");
 
     for (i = 0; i < CLI_MTARGETS; i++) {
+        /* with on-demand PE signatures, their root only exists while they're loaded */
+        if (cli_load_skips_target(engine, i))
+            continue;
         if (!engine->root[i]) {
             root = engine->root[i] = (struct cli_matcher *)MPOOL_CALLOC(engine->mempool, 1, sizeof(struct cli_matcher));
             if (!root) {
@@ -1000,7 +1006,7 @@ cl_error_t cli_initroots(struct cl_engine *engine, unsigned int options)
             root->mempool = engine->mempool;
 #endif
             root->type  = i;
-            root->names = engine->names;
+            root->names = cli_lazy_load_names(engine);
             if (cli_mtargets[i].ac_only || engine->ac_only)
                 root->ac_only = 1;
 
@@ -1020,7 +1026,8 @@ cl_error_t cli_initroots(struct cl_engine *engine, unsigned int options)
             root->fuzzy_hashmap = fuzzy_hashmap_new();
         }
     }
-    engine->root[1]->bm_offmode = 1; /* BM offset mode for PE files */
+    if (engine->root[1]) /* not there while on-demand PE signatures aren't loaded */
+        engine->root[1]->bm_offmode = 1; /* BM offset mode for PE files */
     return CL_SUCCESS;
 }
 
@@ -1728,6 +1735,10 @@ static int cli_loadndb(FILE *fs, struct cl_engine *engine, unsigned int *signo, 
             cli_dbgmsg("Not supported target type (%d) in signature for %s\n", (int)target, virname);
             continue;
         }
+        if (cli_load_skips_target(engine, target)) {
+            sigs++; /* loaded on demand */
+            continue;
+        }
 
         root = engine->root[(size_t)target];
 
@@ -2111,8 +2122,13 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
     struct cli_lsig_tdb tdb;
     uint32_t lsigid[2];
     bool tdb_initialized = false;
+    char *bc_lsig_copy   = NULL;
 
     UNUSEDPARAM(dbname);
+
+    /* tokenizing changes the buffer: keep a bytecode's logical signature as it was, in case it's deferred */
+    if (!line && load_scope(engine) == CLI_LOAD_NO_PE && !(bc_lsig_copy = cli_safer_strdup(buffer)))
+        return CL_EMEM;
 
     tokens_count = cli_ldbtokenize(buffer, ';', LDB_TOKENS + 1, (const char **)tokens, 2);
     if (tokens_count < 4) {
@@ -2188,6 +2204,18 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
 
     tdb_initialized = true;
 
+    if (cli_load_skips_target(engine, tdb.target[0])) {
+        /* loaded on demand: a bytecode's logical signature is kept for then, as the bytecode isn't loaded again */
+        if (!line && load_scope(engine) == CLI_LOAD_NO_PE && bc_lsig_copy &&
+            CL_SUCCESS != (ret = cli_lazy_add_bc_lsig(engine, bc_lsig_copy, bc_idx, options))) {
+            status = ret;
+            goto done;
+        }
+        (*sigs) += 1;
+        status = CL_SUCCESS;
+        goto done;
+    }
+
     root = engine->root[tdb.target[0]];
 
     lsigid[0]   = root->ac_lsigs;
@@ -2230,6 +2258,7 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
 
 done:
 
+    free(bc_lsig_copy);
     /* the store keeps its own copy of the TDB */
     if (tdb_initialized) {
         FREE_TDB(tdb);
@@ -4601,6 +4630,45 @@ static int cli_loadpwdb(FILE *fs, struct cl_engine *engine, unsigned int options
 
 static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, unsigned int *signo, unsigned int options, void *sign_verifier);
 
+/* The scope of a load: with on-demand PE signatures, every load but their own leaves them out (that includes
+ * what cl_engine_compile() loads itself, such as the default file types). */
+static int load_scope(const struct cl_engine *engine)
+{
+    if (engine->load_scope == CLI_LOAD_ALL && engine->pe_sigs_idle)
+        return CLI_LOAD_NO_PE;
+    return engine->load_scope;
+}
+
+/* Whether a load leaves out the signatures for a target: with on-demand PE signatures, the first load leaves
+ * them out, and their own loads add nothing else. */
+int cli_load_skips_target(const struct cl_engine *engine, unsigned int target)
+{
+    return (load_scope(engine) == CLI_LOAD_NO_PE && target == CLI_LAZY_ROOT) ||
+           (load_scope(engine) == CLI_LOAD_PE && target != CLI_LAZY_ROOT);
+}
+
+/* Whether a load reads a database file, by its name. */
+static int load_scope_wants(const struct cl_engine *engine, const char *dbname)
+{
+    static const char *pe_files[] = {".cvd", ".cld", ".cud", ".info", ".ndb", ".ndu", ".sdb", ".ldb", ".ldu",
+                                     ".mdb", ".msb", ".mdu", ".msu", ".imp", NULL};
+    static const char *pe_hashes[] = {".mdb", ".msb", ".mdu", ".msu", ".imp", NULL};
+    const char **ext;
+
+    if (load_scope(engine) == CLI_LOAD_PE) {
+        for (ext = pe_files; *ext; ext++)
+            if (cli_strbcasestr(dbname, *ext))
+                return 1;
+        return 0;
+    }
+    if (load_scope(engine) == CLI_LOAD_NO_PE) {
+        for (ext = pe_hashes; *ext; ext++)
+            if (cli_strbcasestr(dbname, *ext))
+                return 0;
+    }
+    return 1;
+}
+
 cl_error_t cli_load(const char *filename, struct cl_engine *engine, unsigned int *signo, unsigned int options, struct cli_dbio *dbio, void *sign_verifier)
 {
     cl_error_t ret = CL_SUCCESS;
@@ -4633,6 +4701,9 @@ cl_error_t cli_load(const char *filename, struct cl_engine *engine, unsigned int
     else
         dbname = filename;
 
+    if (!load_scope_wants(engine, dbname)) {
+        skipped = 1; /* with on-demand PE signatures, loaded in another pass */
+    } else
 #ifdef HAVE_YARA
     if (options & CL_DB_YARA_ONLY) {
         if (cli_strbcasestr(dbname, ".yar") || cli_strbcasestr(dbname, ".yara"))
@@ -5145,6 +5216,100 @@ done:
     return ret;
 }
 
+/* On-demand PE signatures (lazysigs.c): load them from a database file or directory loaded before. */
+cl_error_t cli_load_pe_sigs(struct cl_engine *engine, const char *path, unsigned int dboptions, unsigned int *signo)
+{
+    STATBUF sb;
+    cl_error_t ret;
+    void *sign_verifier = NULL;
+    FFIError *error     = NULL;
+
+    if (CLAMSTAT(path, &sb) == -1) {
+        cli_errmsg("cli_load_pe_sigs: Can't get status of: %s\n", path);
+        return CL_ESTAT;
+    }
+    if (NULL != engine->certs_directory && !codesign_verifier_new(engine->certs_directory, &sign_verifier, &error)) {
+        cli_errmsg("cli_load_pe_sigs: Failed to create a new code-signature verifier: %s\n", ffierror_fmt(error));
+        ffierror_free(error);
+        return CL_ECVD;
+    }
+    if (S_ISDIR(sb.st_mode))
+        ret = cli_loaddbdir(path, engine, signo, dboptions | CL_DB_DIRECTORY, sign_verifier);
+    else
+        ret = cli_load(path, engine, signo, dboptions, NULL, sign_verifier);
+    if (sign_verifier)
+        codesign_verifier_free(sign_verifier);
+    return ret;
+}
+
+/* On-demand PE signatures: a bytecode's logical signature, kept from the first load. */
+cl_error_t cli_load_bc_lsig(struct cl_engine *engine, const char *lsig, unsigned int bc_idx, unsigned int options, unsigned int *signo)
+{
+    char *copy = cli_safer_strdup(lsig);
+    int skip   = 0;
+    cl_error_t ret;
+
+    if (!copy)
+        return CL_EMEM;
+    ret = cli_initroots(engine, options);
+    if (CL_SUCCESS == ret)
+        ret = load_oneldb(copy, 0, engine, options, "bytecode", 0, signo, bc_idx, NULL, &skip);
+    free(copy);
+    return ret;
+}
+
+/* On-demand PE signatures: what cl_engine_compile() does, for them. */
+cl_error_t cli_compile_pe_sigs(struct cl_engine *engine)
+{
+    struct cli_matcher *root = engine->root[CLI_LAZY_ROOT];
+    cl_error_t ret;
+
+    if (root) {
+        if ((ret = cli_ac_buildtrie(root)))
+            return ret;
+        if ((ret = cli_lsig_always_build(root)))
+            return ret;
+        cli_lsig_seal(root);
+        if ((ret = cli_pcre_build(root, engine->pcre_match_limit, engine->pcre_recmatch_limit, engine->dconf)))
+            return ret;
+    }
+    if (engine->hm_mdb)
+        hm_flush(engine->hm_mdb);
+    if (engine->hm_imp)
+        hm_flush(engine->hm_imp);
+    return CL_SUCCESS;
+}
+
+/* On-demand PE signatures: free them. engine->mempool must be the pool they were loaded into. */
+void cli_free_pe_sigs(struct cl_engine *engine)
+{
+    struct cli_matcher *root;
+
+    if (engine->root && (root = engine->root[CLI_LAZY_ROOT])) {
+        engine->root[CLI_LAZY_ROOT] = NULL;
+        if (!root->ac_only)
+            cli_bm_free(root);
+        cli_ac_free(root);
+        if (root->ac_lsigs) {
+            cli_lsig_free(root);
+            MPOOL_FREE(engine->mempool, root->ac_lsig_always);
+        }
+        cli_pcre_freetable(root);
+        fuzzy_hash_free_hashmap(root->fuzzy_hashmap);
+        MPOOL_FREE(engine->mempool, root);
+    }
+    if ((root = engine->hm_mdb)) {
+        engine->hm_mdb = NULL;
+        hm_free(root);
+        MPOOL_FREE(engine->mempool, root);
+    }
+    if ((root = engine->hm_imp)) {
+        engine->hm_imp = NULL;
+        hm_free(root);
+        MPOOL_FREE(engine->mempool, root);
+    }
+}
+
 cl_error_t cl_load(const char *path, struct cl_engine *engine, unsigned int *signo, unsigned int dboptions)
 {
     STATBUF sb;
@@ -5226,6 +5391,16 @@ cl_error_t cl_load(const char *path, struct cl_engine *engine, unsigned int *sig
         }
     }
 
+    if (engine->pe_sigs_idle) {
+        /* PE signatures on demand: load the rest now, and remember what to load them from */
+        if (CL_SUCCESS != (ret = cli_lazy_add_source(engine, path, dboptions))) {
+            if (sign_verifier)
+                codesign_verifier_free(sign_verifier);
+            return ret;
+        }
+        engine->load_scope = CLI_LOAD_NO_PE;
+    }
+
     switch (sb.st_mode & S_IFMT) {
         case S_IFREG:
             /* Count # of sigs in the database now */
@@ -5243,8 +5418,10 @@ cl_error_t cl_load(const char *path, struct cl_engine *engine, unsigned int *sig
             if (sign_verifier) {
                 codesign_verifier_free(sign_verifier);
             }
+            engine->load_scope = CLI_LOAD_ALL;
             return CL_EOPEN;
     }
+    engine->load_scope = CLI_LOAD_ALL;
 
     if (sign_verifier) {
         codesign_verifier_free(sign_verifier);
@@ -5606,6 +5783,9 @@ cl_error_t cl_engine_free(struct cl_engine *engine)
             engine->cb_engine_free_progress_ctx); \
     }
 
+    /* on-demand signatures are in their own pool */
+    cli_lazy_free(engine);
+
     if (engine->root) {
         for (i = 0; i < CLI_MTARGETS; i++) {
             if ((root = engine->root[i])) {
@@ -5944,7 +6124,7 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
     }
     TASK_COMPLETE();
 
-    if (engine->ignored) {
+    if (engine->ignored && !engine->lazy) { /* on-demand signatures load with it later */
         cli_bm_free(engine->ignored);
         MPOOL_FREE(engine->mempool, engine->ignored);
         engine->ignored = NULL;

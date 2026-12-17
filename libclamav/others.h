@@ -291,11 +291,15 @@ struct cli_pwdb {
     struct cli_pwdb *next;
 };
 
-struct cli_names; /* names.h */
+struct cli_names;     /* names.h */
+struct cli_lazy_sigs; /* lazysigs.h */
 
 struct cl_engine {
     uint32_t refcount; /* reference counter */
     struct cli_names *names; /* signature names (names.h); a pointer, so that the engine's layout doesn't depend on the platform's mutex */
+    struct cli_lazy_sigs *lazy;              /* signatures loaded on demand (lazysigs.h); NULL: all loaded */
+    uint32_t pe_sigs_idle;                   /* CL_ENGINE_PE_SIGS_IDLE */
+    uint8_t load_scope;                      /* CLI_LOAD_* (lazysigs.h) of the load in progress */
     uint32_t sdb;
     uint32_t dboptions;
     uint32_t dbversion[2];
@@ -478,6 +482,7 @@ struct cl_settings {
     char *pua_cats;
     uint64_t engine_options;
     uint32_t cache_size;
+    uint32_t pe_sigs_idle;
 
     /* callbacks */
     clcb_pre_cache cb_pre_cache;

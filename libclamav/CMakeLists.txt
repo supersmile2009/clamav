@@ -234,6 +234,7 @@ set(LIBCLAMAV_SOURCES
     arena.c             arena.h
     names.c             names.h
     lsigs.c             lsigs.h
+    lazysigs.c          lazysigs.h
     others.c
     perflogging.c       perflogging.h
     scan_layer.c        scan_layer.h

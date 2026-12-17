@@ -363,6 +363,10 @@ const struct clam_option __clam_options[] = {
 
     {"SelfCheck", NULL, 0, CLOPT_TYPE_NUMBER, MATCH_NUMBER, 600, NULL, 0, OPT_CLAMD, "This option specifies the time intervals (in seconds) in which clamd\nshould perform a database check.", "600"},
 
+    {NULL, "pe-sigs-on-demand", 0, CLOPT_TYPE_BOOL, MATCH_BOOL, 0, NULL, 0, OPT_CLAMSCAN, "", ""},
+
+    {"PESignaturesIdleTimeout", NULL, 0, CLOPT_TYPE_NUMBER, MATCH_NUMBER, 1800, NULL, 0, OPT_CLAMD, "Load the signatures for Windows executables (PE files, about two thirds of the\nengine's memory) when a scan first needs them, and free them again once clamd\nscanned nothing (any file, not just PE files) for this many seconds. Files are matched against them exactly as\nwhen they're always loaded; the first PE file after a pause waits while they\nload. 0 keeps them loaded.", "1800"},
+
     {"ConcurrentDatabaseReload", NULL, 0, CLOPT_TYPE_BOOL, MATCH_BOOL, 1, NULL, 0, OPT_CLAMD, "Enable non-blocking (multi-threaded/concurrent) database reloads. This feature \nwill temporarily load a second scanning engine while scanning continues using \nthe first engine. Once loaded, the new engine takes over. The old engine is \nremoved as soon as all scans using the old engine have completed. This feature \nrequires more RAM, so this option is provided in case users are willing to \nblock scans during reload in exchange for lower RAM requirements.", "yes"},
 
     {"DisableCache", "disable-cache", 0, CLOPT_TYPE_BOOL, MATCH_BOOL, 0, NULL, 0, OPT_CLAMD | OPT_CLAMSCAN, "This option allows you to disable clamd's caching feature.", "no"},
