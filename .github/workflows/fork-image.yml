@@ -1,0 +1,183 @@
+# Fork-only workflow (see FORK.md). Keeps rel/1.5 on the newest upstream 1.5.x release, builds the images
+# with upstream's build files (Cisco-Talos/clamav-docker, clamav/1.5/alpine) and tests them. Only a build
+# that passes is published, with upstream's tags (X.Y.Z, X.Y, stable, latest, each also as *_base) plus
+# X.Y.Z-fork.N, and the source gets the git tag clamav-X.Y.Z-fork.N.
+name: Fork image
+
+on:
+  push:
+    branches: [rel/1.5]
+  schedule:
+    - cron: "20 5 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build and publish even if this commit already has a fork tag
+        type: boolean
+        default: false
+
+concurrency:
+  group: fork-image
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  BRANCH: rel/1.5
+  SERIES: "1.5"
+
+jobs:
+  image:
+    name: Update, build and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      # The deploy key can push the branch and tags; pushes made with it start this workflow again.
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+          ssh-key: ${{ secrets.FORK_DEPLOY_KEY }}
+
+      - name: Move the branch onto the newest upstream release
+        id: source
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --quiet --no-tags https://github.com/Cisco-Talos/clamav.git "+refs/tags/clamav-$SERIES.*:refs/tags/clamav-$SERIES.*"
+          release="^clamav-${SERIES//./\\.}\.[0-9]+$"
+          base=$(git tag --merged HEAD | grep -E "$release" | sort -V | tail -1)
+          latest=$(git tag | grep -E "$release" | sort -V | tail -1)
+
+          if [ "$latest" != "$base" ]; then
+            head=$(git rev-parse HEAD)
+            if ! git rebase --onto "$latest" "$base" "$BRANCH"; then
+              git rebase --abort || true
+              echo "::error title=Fork commits do not apply to $latest::Rebase $BRANCH from $base onto $latest by hand (see FORK.md)."
+              exit 1
+            fi
+            git push --force-with-lease="$BRANCH:$head" origin "$BRANCH"
+            echo "Moved $BRANCH from $base onto $latest; that push starts the build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          prefix="$latest-fork."
+          published=$(git tag --points-at HEAD | grep -F "$prefix" | sort -V | tail -1 || true)
+          if [ -n "$published" ] && [ "$FORCE" != "true" ]; then
+            echo "This commit is already published as $published."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          last=$(git tag -l "$prefix*" | sed -n "s/^.*-fork\.\([0-9][0-9]*\)$/\1/p" | sort -n | tail -1)
+          n=$(( ${last:-0} + 1 ))
+          {
+            echo "version=${latest#clamav-}"
+            echo "fork_version=${latest#clamav-}-fork.$n"
+            echo "git_tag=$prefix$n"
+          } >> "$GITHUB_OUTPUT"
+
+      # Upstream builds its images from Cisco-Talos/clamav-docker: its Jenkinsfile copies these files into the
+      # source tree and builds there, and so does this step.
+      - name: Get upstream's build files
+        if: steps.source.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          git clone --quiet --depth 1 https://github.com/Cisco-Talos/clamav-docker.git "$RUNNER_TEMP/clamav-docker"
+          files="$RUNNER_TEMP/clamav-docker/clamav/$SERIES/alpine"
+          echo "clamav-docker at $(git -C "$RUNNER_TEMP/clamav-docker" rev-parse --short HEAD)"
+          cp -r "$files"/Dockerfile* "$files/scripts" .
+          # Alpine's busybox now ships a klogd user with uid 100, the uid upstream gives clamav, so their
+          # adduser fails. Drop the (unused) klogd user first, so clamav keeps uid 100 and existing volumes
+          # stay readable. Applied only while upstream's line is unchanged.
+          sed -i 's|^    addgroup -S "clamav" \&\& \\$|    { ! getent passwd klogd >/dev/null \|\| deluser klogd; } \&\& { ! getent group klogd >/dev/null \|\| delgroup klogd; } \&\& \\\n&|' Dockerfile
+          grep -n -A1 'klogd' Dockerfile || true
+
+      # Built into the runner's Docker only; nothing is pushed before the test passes.
+      - name: Build
+        if: steps.source.outputs.skip != 'true'
+        env:
+          FORK_VERSION: ${{ steps.source.outputs.fork_version }}
+        run: |
+          set -euo pipefail
+          # the source label links the package to this repository (and its visibility)
+          label="org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+          docker build --pull --label "$label" -t "$IMAGE:${FORK_VERSION}_base" .
+          docker build -f Dockerfile.add-db --label "$label" --build-arg BASE_IMAGE="$IMAGE:${FORK_VERSION}_base" -t "$IMAGE:$FORK_VERSION" .
+
+      - name: Test the image
+        if: steps.source.outputs.skip != 'true'
+        env:
+          BUILD_IMAGE: ${{ env.IMAGE }}:${{ steps.source.outputs.fork_version }}
+        run: |
+          set -euo pipefail
+          anon_mb() { docker exec smoke awk '/^anon /{print int($2 / 1048576)}' /sys/fs/cgroup/memory.stat; }
+          fail() { echo "::error::$1"; docker logs smoke 2>&1 | tail -30; exit 1; }
+
+          docker run --rm --entrypoint sh "$BUILD_IMAGE" -c 'ls -l /var/lib/clamav; ls /var/lib/clamav | grep -q "^main\.c[vl]d$"' \
+            || { echo "::error::The image has no signature databases (freshclam failed while building it)."; exit 1; }
+
+          # PE signatures load on demand and are dropped after 10 s without a scan
+          docker run -d --name smoke -e CLAMAV_NO_FRESHCLAMD=true -e CLAMD_CONF_PESignaturesIdleTimeout=10 "$BUILD_IMAGE" >/dev/null
+          status=starting
+          for _ in $(seq 120); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' smoke)
+            [ "$status" = healthy ] && break
+            [ "$(docker inspect -f '{{.State.Running}}' smoke)" = true ] || break
+            docker exec smoke clamdcheck.sh >/dev/null 2>&1 && { status=healthy; break; }
+            sleep 5
+          done
+          [ "$status" = healthy ] || fail "clamd did not come up (status: $status)."
+          idle=$(anon_mb); echo "after loading: ${idle} MB"
+          [ "$idle" -lt 200 ] || fail "clamd uses ${idle} MB after loading the databases (expected well under 200 MB)."
+
+          printf '%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' > eicar.txt
+          out=$(docker exec -i smoke clamdscan --no-summary - < eicar.txt || true); echo "$out"
+          echo "$out" | grep -q "Eicar.* FOUND" || fail "EICAR was not detected."
+
+          python3 unit_tests/input/xor_testfile.py --in_file unit_tests/input/clamav_hdb_scanfiles/clam.exe.xor --out_file clam.exe >/dev/null
+          out=$(docker exec -i smoke clamdscan --no-summary - < clam.exe || true); echo "$out"
+          echo "$out" | grep -q "Clamav.Test.File-6 FOUND" || fail "The ClamAV test executable was not detected."
+          loaded=$(anon_mb); echo "with PE signatures: ${loaded} MB"
+          [ "$loaded" -gt $(( idle + 50 )) ] || fail "Scanning an executable did not load the PE signatures."
+
+          for _ in $(seq 24); do
+            sleep 5
+            now=$(anon_mb)
+            [ "$now" -lt $(( idle + 50 )) ] && break
+          done
+          echo "after 10 s without scans: ${now} MB"
+          [ "$now" -lt $(( idle + 50 )) ] || fail "The PE signatures were not freed after the idle timeout."
+          docker logs smoke 2>&1 | tail -10
+          docker rm -f smoke >/dev/null
+
+      - name: Log in to GitHub Container Registry
+        if: steps.source.outputs.skip != 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ github.token }}
+
+      - name: Publish the images and tag the source
+        if: steps.source.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+          FORK_VERSION: ${{ steps.source.outputs.fork_version }}
+          GIT_TAG: ${{ steps.source.outputs.git_tag }}
+        run: |
+          set -euo pipefail
+          for tag in "$VERSION" "$SERIES" stable latest; do
+            docker tag "$IMAGE:${FORK_VERSION}_base" "$IMAGE:${tag}_base"
+            docker tag "$IMAGE:$FORK_VERSION" "$IMAGE:$tag"
+          done
+          docker push --all-tags "$IMAGE"
+          git tag "$GIT_TAG" HEAD
+          git push origin "refs/tags/$GIT_TAG"
