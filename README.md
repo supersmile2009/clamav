@@ -1,5 +1,8 @@
 # ClamAV
 
+> **This is a fork** with lower memory use (on-demand PE signatures, compact signature tables), published as
+> `ghcr.io/supersmile2009/clamav`. See [FORK.md](FORK.md) for what it changes and how it follows upstream.
+
 <p align="center">
   <img width="250" height="250" src="https://raw.githubusercontent.com/Cisco-Talos/clamav/main/logo.png" alt='Maeve, the ClamAV mascot'>
 </p>
