@@ -1022,3 +1022,45 @@ class TC(testcase.TestCase):
         expected_results = ['{}: OK'.format(testpath.name) for testpath in testpaths]
         expected_results.append('Infected files: 0')
         self.verify_output(output.out, expected=expected_results)
+
+    @unittest.skipIf(operating_system != 'linux', 'precompiled databases are Linux only')
+    def test_clamd_13_precompiled_autobuild(self):
+        '''
+        PrecompiledDatabase snapshot: without one, clamd loads the databases and builds it in the background; the
+        next start loads it. Detection is the same.
+        '''
+        self.step_name('clamd builds and then uses the precompiled database')
+
+        db = TC.path_tmp / 'precompiled-db'
+        db.mkdir()
+        shutil.copy(str(TC.path_build / 'unit_tests' / 'input' / 'clamav.hdb'), str(db))
+        (db / 'test.ndb').write_text('Snap.Test.PE:1:*:434c414d657373616765426f7841\n')
+        log = TC.path_tmp / 'clamd-precompiled.log'
+        config = TC.path_tmp / 'clamd-precompiled.conf'
+        config.write_text(TC.clamd_config.read_text().replace(
+            'DatabaseDirectory {}'.format(TC.path_db), 'DatabaseDirectory {}'.format(db)) + '''
+            LogFile {log}
+            PrecompiledDatabase snapshot
+            PESignaturesIdleTimeout 30
+            '''.format(log=log))
+        snapshot = db / 'precompiled' / 'engine.snapshot'
+
+        self.start_clamd(use_valgrind=False, clamd_config=config)
+        for _ in range(600):
+            if snapshot.exists():
+                break
+            time.sleep(0.1)
+        assert snapshot.exists(), 'clamd did not build the precompiled database'
+        for _ in range(600):
+            if 'Precompiled database built' in log.read_text():
+                break
+            time.sleep(0.1)
+        self.proc.terminate()
+        self.proc.wait(timeout=120)
+        self.proc = None
+
+        self.start_clamd(use_valgrind=False, clamd_config=config)
+        assert 'Loaded the engine from the precompiled database' in log.read_text()
+        testfile = TC.path_build / 'unit_tests' / 'input' / 'clamav_hdb_scanfiles' / 'clam.exe'
+        output = self.execute_command('{clamdscan} -c {config} --stream {file}'.format(clamdscan=TC.clamdscan, config=config, file=testfile))
+        self.verify_output(output.out, expected=['Snap.Test.PE.UNOFFICIAL FOUND'])

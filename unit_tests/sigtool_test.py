@@ -314,3 +314,41 @@ class TC(testcase.TestCase):
         # Check that the new CUD file was created, and that the '.cud.script' file was created.
         assert (TC.path_tmp / 'test.cud').exists()
         assert (TC.path_tmp / 'test-7.script').exists()
+
+    @unittest.skipIf(operating_system != 'linux', 'precompiled databases are Linux only')
+    def test_sigtool_06_build_precompiled(self):
+        '''
+        Build a precompiled database (snapshot) with sigtool, load it with clamscan in both modes:
+        the same results as loading the databases.
+        '''
+        self.step_name('sigtool --build-precompiled=snapshot, clamscan --precompiled=snapshot')
+
+        db = TC.path_tmp / 'precompiled-db'
+        db.mkdir()
+        shutil.copy(str(TC.path_build / 'unit_tests' / 'input' / 'clamav.hdb'), str(db))
+        (db / 'test.ndb').write_text('Snap.Test.PE:1:*:434c414d657373616765426f7841\n')
+        # no clamd.conf: the default load options, which are clamscan's too
+        output = self.execute_command('{valgrind} {valgrind_args} {sigtool} --build-precompiled=snapshot --datadir={db} --config-file={conf}'.format(
+            valgrind=TC.valgrind, valgrind_args=TC.valgrind_args, sigtool=TC.sigtool, db=db, conf=TC.path_tmp / 'no-clamd.conf'))
+        # an explicit --config-file that doesn't exist is an error
+        assert output.ec != 0
+        output = self.execute_command('{valgrind} {valgrind_args} {sigtool} --build-precompiled=snapshot --datadir={db}'.format(
+            valgrind=TC.valgrind, valgrind_args=TC.valgrind_args, sigtool=TC.sigtool, db=db))
+        assert output.ec == 0, output.err
+        assert (db / 'precompiled' / 'engine.snapshot').exists()
+
+        files = ' '.join(str(p) for p in sorted(TC.path_build.glob('unit_tests/input/clamav_hdb_scanfiles/clam*')))
+        normal = self.execute_command('{clamscan} --no-summary --allmatch -d {db} {files}'.format(clamscan=TC.clamscan, db=db, files=files))
+        assert 'Snap.Test.PE.UNOFFICIAL FOUND' in normal.out
+        for mode in ('mmap', 'read'):
+            for ondemand in ('', '--pe-sigs-on-demand'):
+                got = self.execute_command('{clamscan} -v --no-summary --allmatch --precompiled=snapshot --precompiled-mode={mode} {ondemand} -d {db} {files}'.format(
+                    clamscan=TC.clamscan, mode=mode, ondemand=ondemand, db=db, files=files))
+                assert 'Loaded the engine from the precompiled database' in got.out, got.out
+                assert [l for l in got.out.splitlines() if l.endswith(('FOUND', 'OK'))] == \
+                       [l for l in normal.out.splitlines() if l.endswith(('FOUND', 'OK'))], (mode, ondemand)
+
+        # other load options: not used
+        got = self.execute_command('{clamscan} -v --no-summary --detect-pua --precompiled=snapshot -d {db} {files}'.format(clamscan=TC.clamscan, db=db, files=files))
+        assert 'Loaded the engine from the precompiled database' not in got.out
+        assert 'built with other load options' in got.err, got.err

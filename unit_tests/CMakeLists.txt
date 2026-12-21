@@ -111,6 +111,7 @@ target_sources(check_clamav
         check_htmlnorm.c
         check_jsnorm.c
         check_matchers.c
+        check_precompiled.c
         check_regex.c
         check_str.c
         check_uniq.c)
