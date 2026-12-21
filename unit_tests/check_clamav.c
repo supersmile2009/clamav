@@ -1458,6 +1458,61 @@ START_TEST(test_fmap_assorted_api)
 }
 END_TEST
 
+#ifndef _WIN32
+/* On-demand PE signatures (CL_ENGINE_PE_SIGS_IDLE) that can't be loaded when a PE file needs them: the scan must
+ * fail, not pass the file as clean; and the next scan must try again. */
+static void pe_test_db(const char *dir, const char *text)
+{
+    char path[PATH_MAX];
+    FILE *f;
+    snprintf(path, sizeof(path), "%s" PATHSEP "pe.ndb", dir);
+    f = fopen(path, "wb");
+    ck_assert_msg(f != NULL, "can't write %s", path);
+    fputs(text, f);
+    fclose(f);
+}
+
+START_TEST(test_pe_sigs_load_failure)
+{
+    const char *exe = OBJDIR PATHSEP "input" PATHSEP "clamav_hdb_scanfiles" PATHSEP "clam.exe";
+    struct cl_scan_options options;
+    struct cl_engine *engine;
+    unsigned int sigs = 0;
+    const char *virname = NULL;
+    cl_error_t ret;
+    int round;
+
+    ck_assert_msg(cl_init(CL_INIT_DEFAULT) == CL_SUCCESS, "cl_init");
+    pe_test_db(tmpdir, "PE.OnDemand.Test:1:*:434c414d657373616765426f7841\n");
+    engine = cl_engine_new();
+    ck_assert_msg(engine != NULL, "cl_engine_new");
+    ck_assert(cl_engine_set_num(engine, CL_ENGINE_PE_SIGS_IDLE, 3600) == CL_SUCCESS);
+    ck_assert_msg(cl_load(tmpdir, engine, &sigs, CL_DB_STDOPT) == CL_SUCCESS, "cl_load");
+    ck_assert_msg(cl_engine_compile(engine) == CL_SUCCESS, "cl_engine_compile");
+
+    /* the database is broken by the time the first PE file needs the PE signatures */
+    pe_test_db(tmpdir, "this is not a signature\n");
+    for (round = 0; round < 2; round++) {
+        memset(&options, 0, sizeof(options));
+        options.parse   = ~0;
+        options.general = round ? CL_SCAN_GENERAL_ALLMATCHES : 0;
+        virname         = NULL;
+        ret             = cl_scanfile(exe, &virname, NULL, engine, &options);
+        ck_assert_msg(ret != CL_CLEAN && ret != CL_VIRUS, "the scan returned %s although the PE signatures couldn't be loaded", cl_strerror(ret));
+    }
+
+    /* fixed: the next scan loads them */
+    pe_test_db(tmpdir, "PE.OnDemand.Test:1:*:434c414d657373616765426f7841\n");
+    memset(&options, 0, sizeof(options));
+    options.parse = ~0;
+    ret           = cl_scanfile(exe, &virname, NULL, engine, &options);
+    ck_assert_msg(ret == CL_VIRUS, "after the database was fixed: %s", cl_strerror(ret));
+    ck_assert_msg(virname && !strcmp(virname, "PE.OnDemand.Test.UNOFFICIAL"), "found %s", virname ? virname : "nothing");
+    cl_engine_free(engine);
+}
+END_TEST
+#endif
+
 static Suite *test_cl_suite(void)
 {
     Suite *s           = suite_create("cl_suite");
@@ -1489,6 +1544,7 @@ static Suite *test_cl_suite(void)
     tcase_add_test(tc_cl, test_action_setup_quarantine_lock_uses_validated_directory_handle);
     tcase_add_test(tc_cl, test_action_source_open_relative_path_stores_absolute_action_path);
     tcase_add_test(tc_cl, test_action_source_open_path_rejects_replaced_symlink);
+    tcase_add_test(tc_cl, test_pe_sigs_load_failure);
 #endif
 
     suite_add_tcase(s, tc_cl_scan);

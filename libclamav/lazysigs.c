@@ -198,6 +198,24 @@ done:
     return CL_SUCCESS;
 }
 
+/* The error of a load of the PE signatures that failed in the scan running in this thread (see
+ * cli_pe_sigs_scan_error()); set by cli_pe_sigs_acquire(), cleared when a scan starts. */
+#if defined(_MSC_VER)
+static __declspec(thread) cl_error_t scan_error;
+#else
+static __thread cl_error_t scan_error;
+#endif
+
+cl_error_t cli_pe_sigs_scan_error(void)
+{
+    return scan_error;
+}
+
+void cli_pe_sigs_scan_reset(void)
+{
+    scan_error = CL_SUCCESS;
+}
+
 cl_error_t cli_pe_sigs_acquire(struct cl_engine *engine)
 {
     struct cli_lazy_sigs *lz = engine->lazy;
@@ -210,6 +228,8 @@ cl_error_t cli_pe_sigs_acquire(struct cl_engine *engine)
         ret = lazy_load(engine, lz);
     if (CL_SUCCESS == ret)
         lz->users++;
+    else
+        scan_error = ret; /* the scan can't be complete: it must fail, whatever its parsers make of the error */
     pthread_mutex_unlock(&lz->lock);
     return ret;
 }

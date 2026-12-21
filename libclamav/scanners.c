@@ -4428,6 +4428,17 @@ static inline bool result_should_goto_done(cli_ctx *ctx, cl_error_t result_in, c
         halt_scan = true;
     }
 
+    // The scan needed signatures loaded on demand (lazysigs.h) that couldn't be loaded. Whatever this layer's
+    // result, the scan is incomplete: it must fail, not report the file clean, even where the code that tried to
+    // load them treats errors as a malformed file (below).
+    if (CL_VIRUS != result_in && CL_SUCCESS != cli_pe_sigs_scan_error()) {
+        cli_dbgmsg("Descriptor[%d]: halting, the signatures this scan needs couldn't be loaded: %s\n",
+                   fmap_fd(ctx->fmap), cl_strerror(cli_pe_sigs_scan_error()));
+        halt_scan   = true;
+        *result_out = cli_pe_sigs_scan_error();
+        goto done;
+    }
+
     switch (result_in) {
         /*
          * Reasons to halt the scan and report the error up to the caller/user.
@@ -5927,12 +5938,17 @@ static cl_error_t scan_common(
 {
     cl_error_t ret;
 
+    cli_pe_sigs_scan_reset();
     if (engine)
         cli_lazy_scan_begin((struct cl_engine *)engine);
     ret = scan_common_impl(map, filepath, verdict_out, last_alert_out, scanned_out, engine, scanoptions, context,
                            hash_hint, hash_out, hash_alg, file_type_hint, file_type_out);
     if (engine)
         cli_lazy_scan_end((struct cl_engine *)engine);
+    /* signatures it needed couldn't be loaded: never clean (a detection still wins, see cl_scandesc()) */
+    if (CL_SUCCESS == ret && CL_SUCCESS != cli_pe_sigs_scan_error())
+        ret = cli_pe_sigs_scan_error();
+    cli_pe_sigs_scan_reset();
     return ret;
 }
 

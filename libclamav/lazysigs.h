@@ -68,6 +68,18 @@ cl_error_t cli_pe_sigs_acquire(struct cl_engine *engine);
 void cli_pe_sigs_release(struct cl_engine *engine);
 
 /**
+ * @brief Whether the scan running in this thread needed the PE signatures and couldn't load them: their load's error,
+ * else CL_SUCCESS. Such a scan fails (scanners.c), however the code that called cli_pe_sigs_acquire() treated the
+ * error, and its file isn't cached as clean; the next scan tries the load again.
+ */
+cl_error_t cli_pe_sigs_scan_error(void);
+
+/**
+ * @brief A scan starts in this thread: no load of the PE signatures failed in it yet.
+ */
+void cli_pe_sigs_scan_reset(void);
+
+/**
  * @brief A scan starts / ends: the on-demand signatures are only freed after a pause in scanning.
  */
 void cli_lazy_scan_begin(struct cl_engine *engine);
