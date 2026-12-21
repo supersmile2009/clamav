@@ -20,6 +20,7 @@ target_sources( common
         getopt.c
         hostid.c
         idmef_logging.c
+        loadopts.c
         misc.c
         optparser.c
         output.c
@@ -32,6 +33,7 @@ target_sources( common
         getopt.h
         hostid.h
         idmef_logging.h
+        loadopts.h
         misc.h
         optparser.h
         output.h

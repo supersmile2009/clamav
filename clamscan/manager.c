@@ -65,6 +65,7 @@
 #include "misc.h"
 
 #include "manager.h"
+#include "loadopts.h"
 #include "global.h"
 
 #ifdef _WIN32 /* scan memory */
@@ -1580,6 +1581,34 @@ int scanmanager(const struct optstruct *opts)
         }
     }
 
+    /* a precompiled database instead of the databases, if one matches them */
+    {
+        int kind = precompiled_kind(optget(opts, "precompiled")->strarg);
+        int mode = precompiled_mode(optget(opts, "precompiled-mode")->strarg);
+
+        if (kind < 0 || mode < 0) {
+            logg(LOGG_ERROR, "Unknown --precompiled or --precompiled-mode value\n");
+            ret = 2;
+            goto done;
+        }
+        if (kind == CL_PRECOMPILED_COMPILED) {
+            logg(LOGG_WARNING, "--precompiled=compiled isn't supported by this build; loading the databases\n");
+            kind = CL_PRECOMPILED_NO;
+        }
+        if (kind != CL_PRECOMPILED_NO && (opt = optget(opts, "database"))->active && opt->nextarg) {
+            logg(LOGG_WARNING, "--precompiled works with one database directory; loading the databases\n");
+            kind = CL_PRECOMPILED_NO;
+        }
+        if (kind != CL_PRECOMPILED_NO &&
+            ((ret = cl_engine_set_num(engine, CL_ENGINE_PRECOMPILED, kind)) ||
+             (ret = cl_engine_set_num(engine, CL_ENGINE_PRECOMPILED_MODE, mode)) ||
+             ((opt = optget(opts, "precompiled-dir"))->enabled && (ret = cl_engine_set_str(engine, CL_ENGINE_PRECOMPILED_DIR, opt->strarg))))) {
+            logg(LOGG_ERROR, "Can't set the precompiled database options: %s\n", cl_strerror(ret));
+            ret = 2;
+            goto done;
+        }
+    }
+
     cvdcertsdir = optget(opts, "cvdcertsdir")->strarg;
     if (NULL != cvdcertsdir) {
         // Command line option must override the engine defaults
@@ -1670,6 +1699,9 @@ int scanmanager(const struct optstruct *opts)
         ret = 2;
         goto done;
     }
+
+    if (cl_engine_get_num(engine, CL_ENGINE_PRECOMPILED_LOADED, NULL) && optget(opts, "verbose")->enabled)
+        logg(LOGG_INFO, "Loaded the engine from the precompiled database\n");
 
     if (isatty(fileno(stdout)) &&
         !optget(opts, "debug")->enabled &&

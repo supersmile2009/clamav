@@ -74,6 +74,8 @@
 #include "clamd_others.h"
 #include "shared.h"
 #include "scanner.h"
+#include "precompiled.h"
+#include "loadopts.h"
 
 #ifdef _WIN32
 #include "service.h"
@@ -155,7 +157,7 @@ int main(int argc, char **argv)
 #endif
     time_t currtime;
     const char *dbdir, *cfgfile;
-    char *pua_cats = NULL, *pt;
+    char *pt;
     int ret, tcpsock = 0, localsock = 0, min_port, max_port;
     unsigned int sigs      = 0;
     int *lsockets          = NULL;
@@ -492,89 +494,12 @@ int main(int argc, char **argv)
         dbdir = optget(opts, "DatabaseDirectory")->strarg;
         logg(LOGG_INFO_NF, "Reading databases from %s\n", dbdir);
 
-        if (optget(opts, "DetectPUA")->enabled) {
-            dboptions |= CL_DB_PUA;
+        /* what the databases load is decided by the options shared with sigtool --build-precompiled */
+        if ((ret = clamd_conf_load_options(opts, engine, &dboptions, 1)))
+            break;
 
-            if ((opt = optget(opts, "ExcludePUA"))->enabled) {
-                dboptions |= CL_DB_PUA_EXCLUDE;
-                i = 0;
-                logg(LOGG_INFO_NF, "Excluded PUA categories:");
-
-                while (opt) {
-                    if (!(pua_cats = realloc(pua_cats, i + strlen(opt->strarg) + 3))) {
-                        logg(LOGG_ERROR, "Can't allocate memory for pua_cats\n");
-                        cl_engine_free(engine);
-                        ret = 1;
-                        break;
-                    }
-
-                    logg(LOGG_INFO_NF, " %s", opt->strarg);
-
-                    sprintf(pua_cats + i, ".%s", opt->strarg);
-                    i += strlen(opt->strarg) + 1;
-                    pua_cats[i] = 0;
-                    opt         = opt->nextarg;
-                }
-
-                if (ret)
-                    break;
-
-                logg(LOGG_INFO_NF, "\n");
-                pua_cats[i]     = '.';
-                pua_cats[i + 1] = 0;
-            }
-
-            if ((opt = optget(opts, "IncludePUA"))->enabled) {
-                if (pua_cats) {
-                    logg(LOGG_ERROR, "ExcludePUA and IncludePUA cannot be used at the same time\n");
-                    free(pua_cats);
-                    ret = 1;
-                    break;
-                }
-
-                dboptions |= CL_DB_PUA_INCLUDE;
-                i = 0;
-                logg(LOGG_INFO_NF, "Included PUA categories:");
-                while (opt) {
-                    if (!(pua_cats = realloc(pua_cats, i + strlen(opt->strarg) + 3))) {
-                        logg(LOGG_ERROR, "Can't allocate memory for pua_cats\n");
-                        ret = 1;
-                        break;
-                    }
-
-                    logg(LOGG_INFO_NF, " %s", opt->strarg);
-
-                    sprintf(pua_cats + i, ".%s", opt->strarg);
-                    i += strlen(opt->strarg) + 1;
-                    pua_cats[i] = 0;
-                    opt         = opt->nextarg;
-                }
-
-                if (ret)
-                    break;
-
-                logg(LOGG_INFO_NF, "\n");
-                pua_cats[i]     = '.';
-                pua_cats[i + 1] = 0;
-            }
-
-            if (pua_cats) {
-                if ((ret = cl_engine_set_str(engine, CL_ENGINE_PUA_CATEGORIES, pua_cats))) {
-                    logg(LOGG_ERROR, "cli_engine_set_str(CL_ENGINE_PUA_CATEGORIES) failed: %s\n", cl_strerror(ret));
-                    free(pua_cats);
-                    ret = 1;
-                    break;
-                }
-                free(pua_cats);
-            }
-        } else {
-            logg(LOGG_INFO_NF, "Not loading PUA signatures.\n");
-        }
-
-        if (optget(opts, "OfficialDatabaseOnly")->enabled) {
-            dboptions |= CL_DB_OFFICIAL_ONLY;
-            logg(LOGG_INFO_NF, "Only loading official signatures.\n");
-        }
+        if ((ret = precompiled_setup(opts, engine, dbdir)))
+            break;
 
         /* set the temporary dir */
         if ((opt = optget(opts, "TemporaryDirectory"))->enabled) {
@@ -635,76 +560,6 @@ int main(int argc, char **argv)
         if (optget(opts, "ForceToDisk")->enabled)
             cl_engine_set_num(engine, CL_ENGINE_FORCETODISK, 1);
 
-        if (optget(opts, "PhishingSignatures")->enabled)
-            dboptions |= CL_DB_PHISHING;
-        else
-            logg(LOGG_INFO_NF, "Not loading phishing signatures.\n");
-
-        if (optget(opts, "Bytecode")->enabled) {
-            dboptions |= CL_DB_BYTECODE;
-            if ((opt = optget(opts, "BytecodeSecurity"))->enabled) {
-                enum bytecode_security s;
-
-                if (!strcmp(opt->strarg, "TrustSigned")) {
-                    s = CL_BYTECODE_TRUST_SIGNED;
-                    logg(LOGG_INFO_NF, "Bytecode: Security mode set to \"TrustSigned\".\n");
-                } else if (!strcmp(opt->strarg, "Paranoid")) {
-                    s = CL_BYTECODE_TRUST_NOTHING;
-                    logg(LOGG_INFO_NF, "Bytecode: Security mode set to \"Paranoid\".\n");
-                } else {
-                    logg(LOGG_ERROR, "Unable to parse bytecode security setting:%s\n",
-                         opt->strarg);
-                    ret = 1;
-                    break;
-                }
-
-                if ((ret = cl_engine_set_num(engine, CL_ENGINE_BYTECODE_SECURITY, s))) {
-                    logg(LOGG_WARNING, "Invalid bytecode security setting %s: %s\n", opt->strarg, cl_strerror(ret));
-                    ret = 1;
-                    break;
-                }
-            }
-            if ((opt = optget(opts, "BytecodeUnsigned"))->enabled) {
-                dboptions |= CL_DB_BYTECODE_UNSIGNED;
-                logg(LOGG_INFO_NF, "Bytecode: Enabled support for unsigned bytecode.\n");
-            }
-
-            if ((opt = optget(opts, "BytecodeMode"))->enabled) {
-                enum bytecode_mode mode;
-
-                if (!strcmp(opt->strarg, "ForceJIT"))
-                    mode = CL_BYTECODE_MODE_JIT;
-                else if (!strcmp(opt->strarg, "ForceInterpreter"))
-                    mode = CL_BYTECODE_MODE_INTERPRETER;
-                else if (!strcmp(opt->strarg, "Test"))
-                    mode = CL_BYTECODE_MODE_TEST;
-                else
-                    mode = CL_BYTECODE_MODE_AUTO;
-                cl_engine_set_num(engine, CL_ENGINE_BYTECODE_MODE, mode);
-            }
-
-            if ((opt = optget(opts, "BytecodeTimeout"))->enabled) {
-                cl_engine_set_num(engine, CL_ENGINE_BYTECODE_TIMEOUT, opt->numarg);
-            }
-        } else {
-            logg(LOGG_INFO_NF, "Bytecode support disabled.\n");
-        }
-
-        if (optget(opts, "PhishingScanURLs")->enabled)
-            dboptions |= CL_DB_PHISHING_URLS;
-        else
-            logg(LOGG_INFO_NF, "Disabling URL based phishing detection.\n");
-
-        if (optget(opts, "DevACOnly")->enabled) {
-            logg(LOGG_INFO_NF, "Only using the A-C matcher.\n");
-            cl_engine_set_num(engine, CL_ENGINE_AC_ONLY, 1);
-        }
-
-        if ((opt = optget(opts, "DevACDepth"))->enabled) {
-            cl_engine_set_num(engine, CL_ENGINE_AC_MAXDEPTH, opt->numarg);
-            logg(LOGG_INFO_NF, "Max A-C depth set to %u\n", (unsigned int)opt->numarg);
-        }
-
 #ifdef _WIN32
         if (optget(opts, "daemon")->enabled) {
             cl_engine_set_clcb_sigload(engine, svc_checkpoint, NULL);
@@ -716,12 +571,6 @@ int main(int argc, char **argv)
                 ret = 1;
                 break;
             }
-        }
-
-        if (optget(opts, "FIPSCryptoHashLimits")->enabled) {
-            dboptions |= CL_DB_FIPS_LIMITS;
-            cl_engine_set_num(engine, CL_ENGINE_FIPS_LIMITS, 1);
-            logg(LOGG_INFO_NF, "FIPS crypto hash limits enabled.\n");
         }
 
         if ((ret = cl_load(dbdir, engine, &sigs, dboptions))) {
@@ -763,6 +612,8 @@ int main(int argc, char **argv)
             ret = 1;
             break;
         }
+
+        precompiled_after_load(engine, dbdir, dboptions);
 
         if (tcpsock || num_fd > 0) {
             opt = optget(opts, "TCPAddr");

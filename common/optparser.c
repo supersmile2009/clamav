@@ -367,6 +367,17 @@ const struct clam_option __clam_options[] = {
 
     {"PESignaturesIdleTimeout", NULL, 0, CLOPT_TYPE_NUMBER, MATCH_NUMBER, 1800, NULL, 0, OPT_CLAMD, "Load the signatures for Windows executables (PE files, about two thirds of the\nengine's memory) when a scan first needs them, and free them again once clamd\nscanned nothing (any file, not just PE files) for this many seconds. Files are matched against them exactly as\nwhen they're always loaded; the first PE file after a pause waits while they\nload. 0 keeps them loaded.", "1800"},
 
+    {"PrecompiledDatabase", "precompiled", 0, CLOPT_TYPE_STRING, "^(no|snapshot|compiled)$", -1, "no", 0, OPT_CLAMD | OPT_CLAMSCAN, "Load a precompiled database instead of the signature databases, when one matches them:\nno: always load the databases.\nsnapshot: a snapshot of the engine compiled from them, written after a normal load\n(see PrecompiledDatabaseAutoBuild and sigtool --build-precompiled). Starting from\nit takes a fraction of a second instead of seconds, with the same detection.\nIt is used only if it was built from the same database files, with the same\nload options, by the same libclamav build; otherwise clamd loads the databases.", "snapshot"},
+
+    {"PrecompiledDatabaseDirectory", "precompiled-dir", 0, CLOPT_TYPE_STRING, NULL, -1, NULL, 0, OPT_CLAMD | OPT_CLAMSCAN | OPT_SIGTOOL, "Where the precompiled database is.\nDefault: the precompiled directory in DatabaseDirectory", "/var/lib/clamav/precompiled"},
+
+    {"PrecompiledDatabaseMode", "precompiled-mode", 0, CLOPT_TYPE_STRING, "^(mmap|read)$", -1, "mmap", 0, OPT_CLAMD | OPT_CLAMSCAN, "How the precompiled database's tables are loaded:\nmmap: mapped from the file; only what scans use is read, and that memory is\nshared page cache that the system can reclaim.\nread: read into clamd's own memory at start.", "mmap"},
+
+    {"PrecompiledDatabaseAutoBuild", NULL, 0, CLOPT_TYPE_BOOL, MATCH_BOOL, 1, NULL, 0, OPT_CLAMD, "When the precompiled database is missing or doesn't match the databases, load the\ndatabases and then build it in the background, at low priority, without\ndelaying scans; the next start (or database reload) uses it. Building it takes\nabout as long and as much memory as loading the databases with the PE\nsignatures.", "yes"},
+
+    {NULL, "build-precompiled", 0, CLOPT_TYPE_STRING, "^(snapshot|compiled)$", -1, NULL, 0, OPT_SIGTOOL, "", ""},
+    {NULL, "config-file", 0, CLOPT_TYPE_STRING, NULL, 0, CONST_CONFDIR_CLAMD, 0, OPT_SIGTOOL, "", ""},
+
     {"ConcurrentDatabaseReload", NULL, 0, CLOPT_TYPE_BOOL, MATCH_BOOL, 1, NULL, 0, OPT_CLAMD, "Enable non-blocking (multi-threaded/concurrent) database reloads. This feature \nwill temporarily load a second scanning engine while scanning continues using \nthe first engine. Once loaded, the new engine takes over. The old engine is \nremoved as soon as all scans using the old engine have completed. This feature \nrequires more RAM, so this option is provided in case users are willing to \nblock scans during reload in exchange for lower RAM requirements.", "yes"},
 
     {"DisableCache", "disable-cache", 0, CLOPT_TYPE_BOOL, MATCH_BOOL, 0, NULL, 0, OPT_CLAMD | OPT_CLAMSCAN, "This option allows you to disable clamd's caching feature.", "no"},

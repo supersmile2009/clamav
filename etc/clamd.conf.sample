@@ -249,6 +249,35 @@ Example
 # Default: 1800 (30 minutes)
 #PESignaturesIdleTimeout 0
 
+# Load a precompiled database instead of the signature databases, when one
+# matches them. no: always load the databases. snapshot: a snapshot of the
+# engine compiled from them, written after a normal load; starting from it takes
+# a fraction of a second instead of seconds, with the same detection. It's used
+# only if it was built from the same database files, with the same load options,
+# by the same libclamav build; otherwise clamd loads the databases.
+# Default: no
+#PrecompiledDatabase snapshot
+
+# Where the precompiled database is.
+# Default: the precompiled directory in DatabaseDirectory
+#PrecompiledDatabaseDirectory /var/lib/clamav/precompiled
+
+# How its tables are loaded. mmap: mapped from the file; only what scans use is
+# read, and that memory is shared page cache that the system can reclaim.
+# read: read into clamd's own memory at start.
+# Default: mmap
+#PrecompiledDatabaseMode read
+
+# When the precompiled database is missing or doesn't match the databases (as
+# after each database update), load the databases and then build it in the
+# background, at the lowest CPU and I/O priority, without delaying scans. The
+# next start or database reload uses it. Building it takes about as long and as
+# much memory as loading the databases with the PE signatures. To build it
+# outside clamd instead (from freshclam's OnUpdateExecute, or in another
+# container), use: sigtool --build-precompiled=snapshot
+# Default: yes
+#PrecompiledDatabaseAutoBuild no
+
 # Enable non-blocking (multi-threaded/concurrent) database reloads.
 # This feature will temporarily load a second scanning engine while scanning
 # continues using the first engine. Once loaded, the new engine takes over.

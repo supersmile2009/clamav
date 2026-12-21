@@ -117,6 +117,15 @@ With this option enabled ClamAV will load bytecode from the database. It is high
 \fB\-\-bytecode\-unsigned[=yes/no(*)]\fR
 Allow loading bytecode from outside digitally signed .c[lv]d files. **Caution**: You should NEVER run bytecode signatures from untrusted sources. Doing so may result in arbitrary code execution.
 .TP
+\fB\-\-precompiled=no(*)/snapshot\fR
+Load the precompiled database of the database directory instead of the databases, if it matches them (built with \fBsigtool \-\-build\-precompiled\fR with the same load options). Works with one database directory; Linux only.
+.TP
+\fB\-\-precompiled\-dir=DIRECTORY\fR
+Where the precompiled database is (default: the precompiled directory in the database directory).
+.TP
+\fB\-\-precompiled\-mode=mmap(*)/read\fR
+Map the precompiled database's tables, or read them into memory.
+.TP
 \fB\-\-bytecode\-timeout=N\fR
 Set bytecode timeout in milliseconds (default: 10000 = 10s)
 .TP

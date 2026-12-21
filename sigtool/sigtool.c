@@ -63,6 +63,7 @@
 // common
 #include "output.h"
 #include "optparser.h"
+#include "loadopts.h"
 #include "misc.h"
 #include "tar.h"
 
@@ -4034,6 +4035,79 @@ done:
     return status;
 }
 
+/* --build-precompiled: the precompiled database of a database directory, loaded as clamd would load it */
+static int build_precompiled(const struct optstruct *opts)
+{
+    const char *conffile = optget(opts, "config-file")->strarg;
+    struct optstruct *clamdopts = NULL;
+    const struct optstruct *opt;
+    struct cl_engine *engine = NULL;
+    struct cl_settings *settings = NULL;
+    unsigned int dboptions = CL_DB_STDOPT;
+    const char *dbdir, *dir = NULL;
+    int kind = precompiled_kind(optget(opts, "build-precompiled")->strarg), ret = -1;
+    cl_error_t err;
+    time_t start;
+    STATBUF sb;
+
+    if (kind != CL_PRECOMPILED_SNAPSHOT) {
+        mprintf(LOGG_ERROR, "build_precompiled: --build-precompiled=%s isn't supported by this build\n", optget(opts, "build-precompiled")->strarg);
+        return -1;
+    }
+    /* clamd's load options, from its configuration */
+    if (optget(opts, "config-file")->active || (conffile && !CLAMSTAT(conffile, &sb))) {
+        if (!(clamdopts = optparse(conffile, 0, NULL, 1, OPT_CLAMD, 0, NULL))) {
+            mprintf(LOGG_ERROR, "build_precompiled: can't parse %s\n", conffile);
+            return -1;
+        }
+        mprintf(LOGG_INFO, "Using the load options of %s\n", conffile);
+    }
+    if ((err = cl_init(CL_INIT_DEFAULT)) || !(engine = cl_engine_new())) {
+        mprintf(LOGG_ERROR, "build_precompiled: can't initialize the engine\n");
+        goto done;
+    }
+    if (clamdopts) {
+        dboptions = 0;
+        if (clamd_conf_load_options(clamdopts, engine, &dboptions, 0))
+            goto done;
+    }
+    /* the CVD certificates: --cvdcertsdir, else clamd's, else the default */
+    if (optget(opts, "cvdcertsdir")->active)
+        cl_engine_set_str(engine, CL_ENGINE_CVDCERTSDIR, optget(opts, "cvdcertsdir")->strarg);
+    else if (clamdopts && (opt = optget(clamdopts, "CVDCertsDirectory"))->active && opt->strarg)
+        cl_engine_set_str(engine, CL_ENGINE_CVDCERTSDIR, opt->strarg);
+    else if (g_cvdcertsdir)
+        cl_engine_set_str(engine, CL_ENGINE_CVDCERTSDIR, g_cvdcertsdir);
+
+    dbdir = optget(opts, "datadir")->strarg;
+    if (!optget(opts, "datadir")->active && clamdopts)
+        dbdir = optget(clamdopts, "DatabaseDirectory")->strarg;
+    if ((opt = optget(opts, "precompiled-dir"))->active)
+        dir = opt->strarg;
+    else if (clamdopts && (opt = optget(clamdopts, "PrecompiledDatabaseDirectory"))->enabled)
+        dir = opt->strarg;
+
+    if (!(settings = cl_engine_settings_copy(engine)))
+        goto done;
+    mprintf(LOGG_INFO, "Building the precompiled database of %s...\n", dbdir);
+    start = time(NULL);
+    if ((err = cl_precompiled_build(settings, dbdir, dboptions, (uint32_t)kind, dir))) {
+        mprintf(LOGG_ERROR, "build_precompiled: %s\n", cl_strerror(err));
+        goto done;
+    }
+    mprintf(LOGG_INFO, "Built it in %.0f s\n", difftime(time(NULL), start));
+    ret = 0;
+
+done:
+    if (settings)
+        cl_engine_settings_free(settings);
+    if (engine)
+        cl_engine_free(engine);
+    if (clamdopts)
+        optfree(clamdopts);
+    return ret;
+}
+
 static void help(void)
 {
     mprintf(LOGG_INFO, "\n");
@@ -4115,6 +4189,14 @@ static void help(void)
     mprintf(LOGG_INFO, "                                           database file\n");
     mprintf(LOGG_INFO, "    --unsigned                             Create unsigned database file (.cud)\n");
     mprintf(LOGG_INFO, "    --server=ADDR                          ClamAV Signing Service address\n");
+    mprintf(LOGG_INFO, "\n");
+    mprintf(LOGG_INFO, "    --build-precompiled=snapshot           Build the precompiled database of the databases in\n");
+    mprintf(LOGG_INFO, "                                           --datadir for clamd (PrecompiledDatabase), with the\n");
+    mprintf(LOGG_INFO, "                                           load options of --config-file (default: clamd.conf if\n");
+    mprintf(LOGG_INFO, "                                           it exists), e.g. from freshclam's OnUpdateExecute\n");
+    mprintf(LOGG_INFO, "    --precompiled-dir=DIR                  Where to write it (default: PrecompiledDatabaseDirectory,\n");
+    mprintf(LOGG_INFO, "                                           else DATADIR/precompiled)\n");
+    mprintf(LOGG_INFO, "    --config-file=FILE                     The clamd.conf whose load options it's built with\n");
     mprintf(LOGG_INFO, "\n");
     mprintf(LOGG_INFO, "    --unpack=FILE          -u FILE         Unpack a CVD/CLD file\n");
     mprintf(LOGG_INFO, "\n");
@@ -4292,6 +4374,8 @@ int main(int argc, char **argv)
         ret = sign(opts);
     else if (optget(opts, "verify")->enabled)
         ret = verify(opts);
+    else if (optget(opts, "build-precompiled")->enabled)
+        ret = build_precompiled(opts);
     else if (optget(opts, "unpack")->enabled)
         ret = unpack(opts);
     else if (optget(opts, "unpack-current")->enabled)

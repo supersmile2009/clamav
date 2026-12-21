@@ -269,6 +269,10 @@ void help(void)
     mprintf(LOGG_INFO, "\n");
     mprintf(LOGG_INFO, "    --tempdir=DIRECTORY                  Create temporary files in DIRECTORY.\n");
     mprintf(LOGG_INFO, "    --pe-sigs-on-demand[=yes/no(*)]      Load the signatures for Windows executables when the first one is scanned.\n");
+    mprintf(LOGG_INFO, "    --precompiled=no(*)/snapshot         Load the precompiled database of the database directory instead,\n");
+    mprintf(LOGG_INFO, "                                         if it matches the databases (built with sigtool --build-precompiled)\n");
+    mprintf(LOGG_INFO, "    --precompiled-dir=DIRECTORY          Where the precompiled database is (default: DATABASE_DIR/precompiled)\n");
+    mprintf(LOGG_INFO, "    --precompiled-mode=mmap(*)/read      Map its tables, or read them into memory\n");
     mprintf(LOGG_INFO, "    --leave-temps[=yes/no(*)]            Do not remove temporary files.\n");
     mprintf(LOGG_INFO, "    --force-to-disk[=yes/no(*)]          Create temporary files for nested file scans that would otherwise be in-memory only.\n");
     mprintf(LOGG_INFO, "    --gen-json[=yes/no(*)]               Generate JSON metadata for the scanned file(s). For testing & development use ONLY.\n");
