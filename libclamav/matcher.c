@@ -1157,6 +1157,7 @@ cl_error_t cli_exp_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_ac_da
     }
 
     for (i = 0; i < root->ac_lsigs; i++) {
+        lsig_prepare(acdata, i); /* the offset rows aren't zeroed by cli_ac_initdata() */
         if (cli_lsig_type(root, i) == CLI_LSIG_NORMAL) {
             status = lsig_eval(ctx, root, acdata, target_info, i);
         }

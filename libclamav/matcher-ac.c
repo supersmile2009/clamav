@@ -1606,8 +1606,9 @@ cl_error_t cli_ac_initdata(struct cli_ac_data *data, uint32_t partsigs, uint32_t
             cli_errmsg("cli_ac_init: Can't allocate memory for data->lsigsuboff_(last|first)\n");
             return CL_EMEM;
         }
-        data->lsigsuboff_last[0]  = (uint32_t *)calloc(lsigs * 64, sizeof(uint32_t));
-        data->lsigsuboff_first[0] = (uint32_t *)calloc(lsigs * 64, sizeof(uint32_t));
+        /* not zeroed: every row is written by lsig_prepare() before it is read */
+        data->lsigsuboff_last[0]  = (uint32_t *)malloc(lsigs * 64 * sizeof(uint32_t));
+        data->lsigsuboff_first[0] = (uint32_t *)malloc(lsigs * 64 * sizeof(uint32_t));
         if (!data->lsigsuboff_last[0] || !data->lsigsuboff_first[0]) {
             free(data->lsig_matches);
             free(data->lsigsuboff_last[0]);
