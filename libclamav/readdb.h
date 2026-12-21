@@ -207,6 +207,11 @@ cl_error_t readdb_parse_ldb_subsignature(struct cli_matcher *root, const char *v
 
 cl_error_t cli_load(const char *filename, struct cl_engine *engine, unsigned int *signo, unsigned int options, struct cli_dbio *dbio, void *sign_verifier);
 
+/**
+ * @brief Load one database from a stream (which this closes), as cli_load() would load a file of that name.
+ */
+cl_error_t cli_load_stream(const char *dbname, FILE *fs, struct cl_engine *engine, unsigned int *signo, unsigned int options);
+
 /* on-demand PE signatures (lazysigs.c) */
 int cli_load_skips_target(const struct cl_engine *engine, unsigned int target);
 cl_error_t cli_load_pe_sigs(struct cl_engine *engine, const char *path, int fd, int cvdtype, const STATBUF *st, unsigned int options, unsigned int *signo);

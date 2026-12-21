@@ -65,6 +65,7 @@
 #include "others.h"
 #include "names.h"
 #include "lazysigs.h"
+#include "snapshot.h"
 #include "str.h"
 #include "dconf.h"
 #include "filetypes.h"
@@ -420,6 +421,8 @@ static cl_error_t readdb_load_regex_subsignature(struct cli_matcher *root, const
         status = ret;
         goto done;
     }
+    if (cli_snap_recording()) /* a snapshot adds it again from this record */
+        cli_snap_rec_pcre(root, virname, trigger, pattern, cflags, offset, lsigid, options);
 
     status = CL_SUCCESS;
 
@@ -533,11 +536,20 @@ cl_error_t readdb_parse_ldb_subsignature(struct cli_matcher *root, const char *v
         /*
          * Looks like an byte_compare subsignature.
          */
+        char *recorded = cli_snap_recording() ? cli_safer_strdup(hexsig) : NULL; /* cli_bcomp_addpatt may change it */
         if (CL_SUCCESS != (ret = cli_bcomp_addpatt(root, virname, hexsig, lsigid, options))) {
+            free(recorded);
             cli_errmsg("Problem adding byte compare subsignature: %s\n", hexsig);
             status = ret;
             goto done;
         }
+        if (cli_snap_recording()) {
+            if (recorded)
+                cli_snap_rec_bcomp(root, virname, recorded, lsigid, options);
+            else
+                cli_snap_unsupported("out of memory");
+        }
+        free(recorded);
 
     } else if (0 == strncmp(hexsig, "fuzzy_img#", strlen("fuzzy_img#"))) {
         /*
@@ -548,6 +560,8 @@ cl_error_t readdb_parse_ldb_subsignature(struct cli_matcher *root, const char *v
         if (lsigid != NULL) {
             /* fuzzy hash is a part of a logical signature (normal use case) */
             load_successful = fuzzy_hash_load_subsignature(root->fuzzy_hashmap, hexsig, lsigid[0], lsigid[1], &fuzzy_hash_load_error);
+            if (load_successful && cli_snap_recording())
+                cli_snap_rec_fuzzy(root, hexsig, lsigid);
         } else {
             /* No logical signature, must be `sigtool --test-sigs`
              * TODO: sigtool should really load the logical sig properly and we can get rid of this logic.
@@ -2398,7 +2412,16 @@ static int cli_loadcbc(FILE *fs, struct cl_engine *engine, unsigned int *signo, 
             return CL_EMALFDB;
         }
         cli_dbgmsg("Bytecode %s(%u) has logical signature: %s\n", dbname, bc->id, bc->lsig);
-        rc = load_oneldb(bc->lsig, 0, engine, options, dbname, 0, &sigs, bcs->count, NULL, &skip);
+        if (cli_snap_replaying()) {
+            /* loading a snapshot: its logical signature is in the snapshot's tables already */
+            rc   = CL_SUCCESS;
+            skip = cli_snap_bc_skipped(dbname);
+            sigs++;
+        } else {
+            rc = load_oneldb(bc->lsig, 0, engine, options, dbname, 0, &sigs, bcs->count, NULL, &skip);
+            if (CL_SUCCESS == rc && skip && cli_snap_recording())
+                cli_snap_rec_bcskip(dbname);
+        }
         if (rc != CL_SUCCESS) {
             cli_errmsg("Problem parsing logical signature %s for bytecode %s: %s\n",
                        bc->lsig, dbname, cl_strerror(rc));
@@ -4669,11 +4692,83 @@ static int load_scope_wants(const struct cl_engine *engine, const char *dbname)
     return 1;
 }
 
+static cl_error_t cli_load_impl(const char *filename, FILE *fs_in, struct cl_engine *engine, unsigned int *signo, unsigned int options, struct cli_dbio *dbio, void *sign_verifier);
+
 cl_error_t cli_load(const char *filename, struct cl_engine *engine, unsigned int *signo, unsigned int options, struct cli_dbio *dbio, void *sign_verifier)
+{
+    return cli_load_impl(filename, NULL, engine, signo, options, dbio, sign_verifier);
+}
+
+cl_error_t cli_load_stream(const char *dbname, FILE *fs, struct cl_engine *engine, unsigned int *signo, unsigned int options)
+{
+    return cli_load_impl(dbname, fs, engine, signo, options, NULL, NULL);
+}
+
+/* Building a snapshot: keep a database that is loaded again from the snapshot (snapshot.h), and load it from that
+ * copy, the way the snapshot will. */
+static cl_error_t load_residual(const char *dbname, FILE *fs, struct cl_engine *engine, unsigned int *signo, unsigned int options, struct cli_dbio *dbio)
+{
+    size_t len = 0, cap = 65536;
+    char *data = malloc(cap), *line = NULL;
+    cl_error_t ret = CL_EMEM;
+    FILE *copy;
+
+    if (!data)
+        goto done;
+    if (fs) {
+        size_t got;
+        while ((got = fread(data + len, 1, cap - len, fs)) > 0) {
+            len += got;
+            if (len == cap) {
+                char *grow = realloc(data, cap *= 2);
+                if (!grow)
+                    goto done;
+                data = grow;
+            }
+        }
+        if (ferror(fs)) {
+            ret = CL_EREAD;
+            goto done;
+        }
+    } else {
+#define RESIDUAL_LINE (1 << 22)
+        if (!(line = malloc(RESIDUAL_LINE)))
+            goto done;
+        while (cli_dbgets(line, RESIDUAL_LINE, NULL, dbio)) {
+            size_t n = strlen(line);
+            while (len + n + 2 > cap) {
+                char *grow = realloc(data, cap *= 2);
+                if (!grow)
+                    goto done;
+                data = grow;
+            }
+            memcpy(data + len, line, n);
+            len += n;
+            if (dbio->usebuf) /* lines come without their newline */
+                data[len++] = '\n';
+        }
+    }
+    if (CL_SUCCESS != (ret = cli_snap_rec_residual(dbname, options, data, len)))
+        goto done;
+    if (!(copy = cli_snap_memfile(data, len))) {
+        ret = CL_EOPEN;
+        goto done;
+    }
+    ret = cli_load_impl(dbname, copy, engine, signo, options, NULL, NULL);
+
+done:
+    if (fs)
+        fclose(fs);
+    free(line);
+    free(data);
+    return ret;
+}
+
+static cl_error_t cli_load_impl(const char *filename, FILE *fs_in, struct cl_engine *engine, unsigned int *signo, unsigned int options, struct cli_dbio *dbio, void *sign_verifier)
 {
     cl_error_t ret = CL_SUCCESS;
 
-    FILE *fs        = NULL;
+    FILE *fs        = fs_in;
     uint8_t skipped = 0;
     const char *dbname;
     char buff[FILEBUFF];
@@ -4683,7 +4778,7 @@ cl_error_t cli_load(const char *filename, struct cl_engine *engine, unsigned int
         return CL_SUCCESS;
     }
 
-    if (!dbio && (fs = fopen(filename, "rb")) == NULL) {
+    if (!fs && !dbio && (fs = fopen(filename, "rb")) == NULL) {
         if (options & CL_DB_DIRECTORY) { /* bb#1624 */
             if (access(filename, R_OK)) {
                 if (errno == ENOENT) {
@@ -4710,6 +4805,13 @@ cl_error_t cli_load(const char *filename, struct cl_engine *engine, unsigned int
         dbname++;
     else
         dbname = filename;
+
+    if (cli_snap_recording() && !fs_in && load_scope_wants(engine, dbname)) {
+        if (cli_strbcasestr(dbname, ".yar") || cli_strbcasestr(dbname, ".yara") || cli_strbcasestr(dbname, ".cat"))
+            cli_snap_unsupported("YARA rules or catalog files");
+        else if (cli_snap_is_residual(dbname))
+            return load_residual(dbname, fs, engine, signo, options, dbio);
+    }
 
     if (!load_scope_wants(engine, dbname)) {
         skipped = 1; /* with on-demand PE signatures, loaded in another pass */
@@ -5382,6 +5484,11 @@ cl_error_t cl_load(const char *path, struct cl_engine *engine, unsigned int *sig
         return CL_EARG;
     }
 
+    if (cli_snapshot_loaded(engine)) {
+        cli_errmsg("cl_load: can't add databases to an engine loaded from a precompiled database\n");
+        return CL_EARG;
+    }
+
     if (CLAMSTAT(path, &sb) == -1) {
         switch (errno) {
 #if defined(EACCES)
@@ -5454,6 +5561,20 @@ cl_error_t cl_load(const char *path, struct cl_engine *engine, unsigned int *sig
             return ret;
         }
         engine->load_scope = CLI_LOAD_NO_PE;
+    }
+
+    if (S_ISDIR(sb.st_mode) && cli_snapshot_wanted(engine)) {
+        /* the precompiled database of this directory, if there's a usable one */
+        int fallback = 1;
+        ret          = cli_snapshot_load(engine, path, dboptions, signo, &fallback);
+        if (CL_SUCCESS == ret || !fallback) {
+            engine->load_scope = CLI_LOAD_ALL;
+            if (sign_verifier)
+                codesign_verifier_free(sign_verifier);
+            if (CL_SUCCESS == ret && engine->cb_sigload_progress && signo)
+                (void)engine->cb_sigload_progress(*signo, *signo, engine->cb_sigload_progress_ctx);
+            return ret;
+        }
     }
 
     switch (sb.st_mode & S_IFMT) {
@@ -5840,6 +5961,7 @@ cl_error_t cl_engine_free(struct cl_engine *engine)
 
     /* on-demand signatures are in their own pool */
     cli_lazy_free(engine);
+    cli_precompiled_engine_free(engine);
 
     if (engine->root) {
         for (i = 0; i < CLI_MTARGETS; i++) {
@@ -6137,7 +6259,8 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
         if ((root = engine->root[i])) {
             if ((ret = cli_ac_buildtrie(root)))
                 return ret;
-            if ((ret = cli_lsig_always_build(root)))
+            /* a snapshot has it already */
+            if (!root->ac_lsig_always_ready && (ret = cli_lsig_always_build(root)))
                 return ret;
             cli_lsig_seal(root);
             TASK_COMPLETE();
@@ -6215,6 +6338,13 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
     TASK_COMPLETE();
 
     engine->dboptions |= CL_DB_COMPILED;
+
+    if (!engine->pe_sigs_idle && cli_lazy_has_snapshot(engine)) {
+        /* from a snapshot, the PE signatures are a section of their own; when they're always loaded, load it now */
+        if (CL_SUCCESS != (ret = cli_pe_sigs_acquire(engine)))
+            return ret;
+        cli_pe_sigs_release(engine);
+    }
 
 #ifdef HAVE_MALLOC_TRIM
     /* Loading frees a lot of temporary memory (database text, sort buffers, lookup tables); give it back

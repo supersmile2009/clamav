@@ -40,6 +40,7 @@
 #include "names.h"
 #include "mpool.h"
 #include "readdb.h"
+#include "snapshot.h"
 
 /* A database file the first load read: the PE signatures are loaded from the same file later. The descriptor keeps
  * the file loaded even after freshclam replaced it (by renaming a new one over it); without one (no descriptor
@@ -71,6 +72,7 @@ struct cli_lazy_sigs {
     /* what a build allocates, freed as a whole when it's unloaded */
     mpool_t *pool;
     struct cli_names *names;
+    struct cli_snapshot *snap; /* the PE signatures come from this snapshot's PE section */
 };
 
 static struct cli_lazy_sigs *lazy_get(struct cl_engine *engine)
@@ -164,6 +166,26 @@ cl_error_t cli_lazy_add_bc_lsig(struct cl_engine *engine, const char *lsig, unsi
     return CL_SUCCESS;
 }
 
+cl_error_t cli_lazy_set_snapshot(struct cl_engine *engine, struct cli_snapshot *snap)
+{
+    struct cli_lazy_sigs *lz = lazy_get(engine);
+    if (!lz)
+        return CL_EMEM;
+    cli_snapshot_free(lz->snap);
+    lz->snap = snap;
+    return CL_SUCCESS;
+}
+
+int cli_lazy_has_snapshot(struct cl_engine *engine)
+{
+    return engine->lazy && engine->lazy->snap;
+}
+
+struct cli_names *cli_lazy_names(struct cl_engine *engine)
+{
+    return engine->lazy ? engine->lazy->names : NULL;
+}
+
 struct cli_names *cli_lazy_load_names(struct cl_engine *engine)
 {
     if (engine->load_scope == CLI_LOAD_PE && engine->lazy)
@@ -222,6 +244,10 @@ static cl_error_t lazy_load(struct cl_engine *engine, struct cli_lazy_sigs *lz)
 #endif
     engine->load_scope = CLI_LOAD_PE;
 
+    if (lz->snap) {
+        ret = cli_snapshot_load_pe(engine, lz->snap);
+        goto done;
+    }
     for (i = 0; i < lz->nsources; i++) {
         if (CL_SUCCESS != (ret = cli_load_pe_sigs(engine, lz->sources[i].path, lz->sources[i].fd, lz->sources[i].cvdtype, &lz->sources[i].st, lz->sources[i].options, &sigs)))
             goto done;
@@ -355,6 +381,7 @@ void cli_lazy_free(struct cl_engine *engine)
     for (i = 0; i < lz->nbc_lsigs; i++)
         free(lz->bc_lsigs[i].lsig);
     free(lz->bc_lsigs);
+    cli_snapshot_free(lz->snap);
     pthread_mutex_destroy(&lz->lock);
     free(lz);
     engine->lazy = NULL;

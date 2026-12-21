@@ -75,4 +75,10 @@ void cli_arena_truncate(cli_arena_t *arena, size_t used);
 
 void cli_arena_free(cli_arena_t *arena);
 
+/**
+ * @brief The arena's memory is a private mapping of a snapshot file (snapshot.c), which is copied to anonymous
+ * memory before it grows. Linux only (the arenas are mappings there).
+ */
+cl_error_t cli_arena_mark_file(cli_arena_t *arena);
+
 #endif

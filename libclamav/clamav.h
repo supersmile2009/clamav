@@ -347,7 +347,21 @@ enum cl_engine_field {
     CL_ENGINE_PE_SIGS_IDLE,        /** uint32_t: load the PE signatures when a scan first needs them, and let
                                     * cl_engine_release_idle() free them after this many seconds without any scan; 0: always loaded */
     CL_ENGINE_FIPS_LIMITS,         /** uint32_t */
+    CL_ENGINE_PRECOMPILED,         /** uint32_t: CL_PRECOMPILED_*: what cl_load() of a database directory loads instead of the
+                                    * databases, if it matches them (else it loads the databases); see cl_precompiled_build() */
+    CL_ENGINE_PRECOMPILED_DIR,     /** (char *): where the precompiled database is; default: DIR/precompiled for cl_load(DIR) */
+    CL_ENGINE_PRECOMPILED_MODE,    /** uint32_t: CL_PRECOMPILED_MODE_* */
+    CL_ENGINE_PRECOMPILED_LOADED,  /** uint32_t, read only: CL_PRECOMPILED_* that cl_load() loaded, CL_PRECOMPILED_NO if it loaded the databases */
 };
+
+/* CL_ENGINE_PRECOMPILED */
+#define CL_PRECOMPILED_NO 0
+#define CL_PRECOMPILED_SNAPSHOT 1 /** a snapshot of the compiled engine */
+#define CL_PRECOMPILED_COMPILED 2 /** reserved */
+
+/* CL_ENGINE_PRECOMPILED_MODE */
+#define CL_PRECOMPILED_MODE_MMAP 0 /** map its tables (shared, reclaimable page cache) */
+#define CL_PRECOMPILED_MODE_READ 1 /** read its tables into memory */
 
 enum bytecode_security {
     CL_BYTECODE_TRUST_ALL = 0, /** @deprecated obsolete */
@@ -503,6 +517,23 @@ extern cl_error_t cl_engine_free(struct cl_engine *engine);
  * @return cl_error_t   CL_SUCCESS if something was freed, CL_BREAK if not.
  */
 extern cl_error_t cl_engine_release_idle(struct cl_engine *engine);
+
+/**
+ * @brief Build the precompiled database of a database directory: load the databases into a new engine with these
+ * settings and load options, as cl_load() and cl_engine_compile() would, and write what CL_ENGINE_PRECOMPILED of
+ * that kind loads instead. The file is replaced only once the new one is complete; an engine that uses the old one
+ * keeps it.
+ *
+ * @param settings   Engine settings (cl_engine_settings_copy()), NULL for the defaults. They and dboptions must be
+ *                   the ones of the engines that will load it: they're part of its key.
+ * @param dbdir      The database directory.
+ * @param dboptions  The cl_load() options.
+ * @param kind       CL_PRECOMPILED_SNAPSHOT.
+ * @param outdir     Where to write it, NULL for dbdir/precompiled (created if missing).
+ * @return CL_SUCCESS; CL_ELOCK if another build of that directory is running; CL_EBUSY if the databases changed
+ *         during the build; CL_EFORMAT if they have something a precompiled database can't keep (YARA rules).
+ */
+extern cl_error_t cl_precompiled_build(const struct cl_settings *settings, const char *dbdir, unsigned int dboptions, uint32_t kind, const char *outdir);
 
 /* ----------------------------------------------------------------------------
  * ClamAV File Map Abstraction Public API.

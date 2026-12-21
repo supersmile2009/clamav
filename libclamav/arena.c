@@ -24,6 +24,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 
 #if defined(__linux__)
 #include <sys/mman.h>
@@ -43,13 +44,68 @@ static size_t page_round(size_t n)
     return (n + ARENA_PAGE - 1) & ~(ARENA_PAGE - 1);
 }
 
+/* Arenas that are a private mapping of a snapshot file (snapshot.c). Growing one must not mremap the file
+ * mapping (pages past the end of the file would fault), so it moves to anonymous memory first. They're few
+ * (tens per engine), and only looked up when an arena grows or is freed. */
+static void **file_bases;
+static size_t file_bases_n, file_bases_cap;
+static pthread_mutex_t file_bases_lock = PTHREAD_MUTEX_INITIALIZER;
+
+cl_error_t cli_arena_mark_file(cli_arena_t *arena)
+{
+    cl_error_t ret = CL_SUCCESS;
+
+    pthread_mutex_lock(&file_bases_lock);
+    if (file_bases_n == file_bases_cap) {
+        size_t cap  = file_bases_cap ? file_bases_cap * 2 : 64;
+        void **grow = realloc(file_bases, cap * sizeof(*file_bases));
+        if (!grow)
+            ret = CL_EMEM;
+        else {
+            file_bases     = grow;
+            file_bases_cap = cap;
+        }
+    }
+    if (ret == CL_SUCCESS)
+        file_bases[file_bases_n++] = arena->base;
+    pthread_mutex_unlock(&file_bases_lock);
+    return ret;
+}
+
+/* whether the arena at base is a file mapping; forgets it */
+static int arena_take_file(const void *base)
+{
+    size_t i;
+    int found = 0;
+
+    if (!base)
+        return 0;
+    pthread_mutex_lock(&file_bases_lock);
+    for (i = 0; i < file_bases_n; i++)
+        if (file_bases[i] == base) {
+            file_bases[i] = file_bases[--file_bases_n];
+            found         = 1;
+            break;
+        }
+    pthread_mutex_unlock(&file_bases_lock);
+    return found;
+}
+
 static cl_error_t arena_resize(cli_arena_t *arena, size_t newcap)
 {
     uint8_t *base;
 
     newcap = page_round(newcap);
 #ifdef ARENA_USE_MMAP
-    if (!arena->base)
+    if (arena->base && arena_take_file(arena->base)) {
+        base = mmap(NULL, newcap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (base == MAP_FAILED) {
+            cli_errmsg("cli_arena: can't map %zu bytes\n", newcap);
+            return CL_EMEM;
+        }
+        memcpy(base, arena->base, arena->used < newcap ? arena->used : newcap);
+        munmap(arena->base, arena->cap);
+    } else if (!arena->base)
         base = mmap(NULL, newcap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     else
         base = mremap(arena->base, arena->cap, newcap, MREMAP_MAYMOVE);
@@ -144,6 +200,7 @@ void cli_arena_truncate(cli_arena_t *arena, size_t used)
 void cli_arena_free(cli_arena_t *arena)
 {
     if (arena->base) {
+        (void)arena_take_file(arena->base);
 #ifdef ARENA_USE_MMAP
         munmap(arena->base, arena->cap);
 #else

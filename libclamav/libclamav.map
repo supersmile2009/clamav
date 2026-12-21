@@ -27,6 +27,7 @@ CLAMAV_PUBLIC {
     cl_engine_addref;
     cl_engine_free;
     cl_engine_release_idle;
+    cl_precompiled_build;
     cl_load;
     cl_retdbdir;
     cl_retflevel;

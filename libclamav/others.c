@@ -67,6 +67,7 @@
 #include "clamav.h"
 #include "others.h"
 #include "names.h"
+#include "snapshot.h"
 #include "regex/regex.h"
 #include "matcher-ac.h"
 #include "matcher-pcre.h"
@@ -779,6 +780,16 @@ cl_error_t cl_engine_set_num(struct cl_engine *engine, enum cl_engine_field fiel
                 return CL_EARG;
             engine->pe_sigs_idle = (uint32_t)num;
             break;
+        case CL_ENGINE_PRECOMPILED:
+        case CL_ENGINE_PRECOMPILED_MODE:
+            if (engine->dboptions & CL_DB_COMPILED) {
+                cli_errmsg("cl_engine_set_num: the precompiled database settings can't be changed after the engine is compiled\n");
+                return CL_EARG;
+            }
+            return cli_precompiled_set_num(engine, field, num);
+        case CL_ENGINE_PRECOMPILED_LOADED:
+            cli_errmsg("cl_engine_set_num: CL_ENGINE_PRECOMPILED_LOADED is read only\n");
+            return CL_EARG;
         case CL_ENGINE_TMPDIR_RECURSION:
             if (num)
                 engine->engine_options |= ENGINE_OPTIONS_TMPDIR_RECURSION;
@@ -948,6 +959,10 @@ long long cl_engine_get_num(const struct cl_engine *engine, enum cl_engine_field
             return engine->keeptmp;
         case CL_ENGINE_PE_SIGS_IDLE:
             return engine->pe_sigs_idle;
+        case CL_ENGINE_PRECOMPILED:
+        case CL_ENGINE_PRECOMPILED_MODE:
+        case CL_ENGINE_PRECOMPILED_LOADED:
+            return cli_precompiled_get_num(engine, field);
         case CL_ENGINE_TMPDIR_RECURSION:
             return engine->engine_options & ENGINE_OPTIONS_TMPDIR_RECURSION;
         case CL_ENGINE_FORCETODISK:
@@ -1010,6 +1025,10 @@ cl_error_t cl_engine_set_str(struct cl_engine *engine, enum cl_engine_field fiel
             if (NULL == engine->tmpdir)
                 return CL_EMEM;
             break;
+        case CL_ENGINE_PRECOMPILED_DIR:
+            if (engine->dboptions & CL_DB_COMPILED)
+                return CL_EARG;
+            return cli_precompiled_set_str(engine, str);
         case CL_ENGINE_CVDCERTSDIR:
             if (NULL != engine->certs_directory) {
                 MPOOL_FREE(engine->mempool, engine->certs_directory);
@@ -1046,6 +1065,8 @@ const char *cl_engine_get_str(const struct cl_engine *engine, enum cl_engine_fie
             return engine->tmpdir;
         case CL_ENGINE_CVDCERTSDIR:
             return engine->certs_directory;
+        case CL_ENGINE_PRECOMPILED_DIR:
+            return cli_precompiled_get_str(engine);
         default:
             cli_errmsg("cl_engine_get: Incorrect field number\n");
             if (err)
@@ -1105,6 +1126,8 @@ struct cl_settings *cl_engine_settings_copy(const struct cl_engine *engine)
     settings->engine_options                 = engine->engine_options;
     settings->cache_size                     = engine->cache_size;
     settings->pe_sigs_idle                   = engine->pe_sigs_idle;
+    cli_precompiled_settings_copy(engine, settings);
+    settings->certs_directory = engine->certs_directory ? strdup(engine->certs_directory) : NULL;
 
     settings->cb_stats_add_sample      = engine->cb_stats_add_sample;
     settings->cb_stats_remove_sample   = engine->cb_stats_remove_sample;
@@ -1197,6 +1220,15 @@ cl_error_t cl_engine_settings_apply(struct cl_engine *engine, const struct cl_se
     engine->cb_stats_get_size        = settings->cb_stats_get_size;
     engine->cb_stats_get_hostid      = settings->cb_stats_get_hostid;
 
+    if (settings->certs_directory) {
+        if (engine->certs_directory)
+            MPOOL_FREE(engine->mempool, engine->certs_directory);
+        if (!(engine->certs_directory = CLI_MPOOL_STRDUP(engine->mempool, settings->certs_directory)))
+            return CL_EMEM;
+    }
+    if (CL_SUCCESS != cli_precompiled_settings_apply(engine, settings))
+        return CL_EMEM;
+
     engine->maxpartitions = settings->maxpartitions;
 
     engine->maxiconspe = settings->maxiconspe;
@@ -1216,6 +1248,8 @@ cl_error_t cl_engine_settings_free(struct cl_settings *settings)
 
     free(settings->tmpdir);
     free(settings->pua_cats);
+    free(settings->precompiled_dir);
+    free(settings->certs_directory);
     free(settings);
     return CL_SUCCESS;
 }

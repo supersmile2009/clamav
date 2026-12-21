@@ -102,4 +102,9 @@ void cli_lazy_scan_end(struct cl_engine *engine);
 
 void cli_lazy_free(struct cl_engine *engine);
 
+struct cli_snapshot;
+cl_error_t cli_lazy_set_snapshot(struct cl_engine *engine, struct cli_snapshot *snap);
+int cli_lazy_has_snapshot(struct cl_engine *engine);
+struct cli_names *cli_lazy_names(struct cl_engine *engine);
+
 #endif

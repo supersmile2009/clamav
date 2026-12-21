@@ -31,6 +31,7 @@
 #include "others.h"
 #include "matcher.h"
 #include "matcher-bm.h"
+#include "snapshot.h"
 #include "filetypes.h"
 #include "filtering.h"
 
@@ -216,6 +217,7 @@ void cli_bm_freeoff(struct cli_bm_off *data)
 void cli_bm_free(struct cli_matcher *root)
 {
     struct cli_bm_patt *patt, *prev;
+    void *blob;
     uint16_t i, size = HASH(255, 255, 255) + 1;
 
     if (root->bm_shift)
@@ -224,8 +226,9 @@ void cli_bm_free(struct cli_matcher *root)
     if (root->bm_pattab)
         MPOOL_FREE(root->mempool, root->bm_pattab);
 
+    blob = cli_snap_bm_blob_take(root); /* patterns loaded from a snapshot are one block */
     if (root->bm_suffix) {
-        for (i = 0; i < size; i++) {
+        for (i = 0; !blob && i < size; i++) {
             patt = root->bm_suffix[i];
             while (patt) {
                 prev = patt;
@@ -241,6 +244,7 @@ void cli_bm_free(struct cli_matcher *root)
         }
         MPOOL_FREE(root->mempool, root->bm_suffix);
     }
+    free(blob);
 }
 
 cl_error_t cli_bm_scanbuff(const unsigned char *buffer, uint32_t length, const char **virname, const struct cli_bm_patt **patt, const struct cli_matcher *root, uint32_t offset, const struct cli_target_info *info, struct cli_bm_off *offdata, cli_ctx *ctx)

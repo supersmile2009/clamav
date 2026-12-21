@@ -235,6 +235,7 @@ set(LIBCLAMAV_SOURCES
     names.c             names.h
     lsigs.c             lsigs.h
     lazysigs.c          lazysigs.h
+    snapshot.c          snapshot.h
     others.c
     perflogging.c       perflogging.h
     scan_layer.c        scan_layer.h
@@ -485,6 +486,10 @@ if(ENABLE_SHARED_LIB)
             # Solaris 11.4 linker supports a subset of GNU ld version scripts, but requires a special option to enable
             target_link_options( clamav PRIVATE "-Wl,-z,gnu-version-script-compat")
         endif()
+    endif()
+    if(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
+        # precompiled databases (snapshot.c) are keyed by the library's build id
+        target_link_options( clamav PRIVATE "-Wl,--build-id")
     endif()
     if(WIN32)
         install( TARGETS clamav DESTINATION . COMPONENT libraries )

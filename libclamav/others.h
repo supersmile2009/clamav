@@ -483,6 +483,10 @@ struct cl_settings {
     uint64_t engine_options;
     uint32_t cache_size;
     uint32_t pe_sigs_idle;
+    uint32_t precompiled;      /* CL_ENGINE_PRECOMPILED */
+    uint32_t precompiled_mode; /* CL_ENGINE_PRECOMPILED_MODE */
+    char *precompiled_dir;     /* CL_ENGINE_PRECOMPILED_DIR */
+    char *certs_directory;     /* CL_ENGINE_CVDCERTSDIR */
 
     /* callbacks */
     clcb_pre_cache cb_pre_cache;
