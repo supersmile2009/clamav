@@ -495,6 +495,53 @@ START_TEST(test_precompiled_pe_reload)
 }
 END_TEST
 
+/* the PE section can't be loaded when a PE file needs it (damaged after the start): the scan fails, never clean,
+ * and the next scan tries again */
+START_TEST(test_precompiled_pe_load_failure)
+{
+    unsigned int mode = _i ? CL_PRECOMPILED_MODE_READ : CL_PRECOMPILED_MODE_MMAP;
+    struct cl_scan_options options;
+    struct cl_engine *engine;
+    const char *virname;
+    cl_error_t ret;
+    int round;
+
+    DIR *dd;
+    struct dirent *de;
+
+    /* only a PE signature: anything else would detect the test files without the PE section */
+    dd = opendir(dbdir);
+    ck_assert(dd != NULL);
+    while ((de = readdir(dd))) {
+        char path[1100];
+        snprintf(path, sizeof(path), "%s" PATHSEP "%s", dbdir, de->d_name);
+        if (de->d_name[0] != '.' && strcmp(de->d_name, "precompiled"))
+            ck_assert(!unlink(path));
+    }
+    closedir(dd);
+    write_file(dbdir, "test.ndb", "Snap.Test.PE.Only:1:*:434c414d657373616765426f7841\n");
+    build(DBOPTS);
+    engine = load(CL_PRECOMPILED_SNAPSHOT, mode, 3600, DBOPTS);
+    ck_assert(loaded_snapshot(engine));
+    cl_engine_set_clcb_virus_found(engine, NULL); /* cl_scanfile() has no context for it */
+    damage(-1, 0); /* the PE section's metadata, read when it's loaded */
+    for (round = 0; round < 3; round++) {
+        memset(&options, 0, sizeof(options));
+        options.parse   = ~0;
+        options.general = round == 1 ? CL_SCAN_GENERAL_ALLMATCHES : 0;
+        virname         = NULL;
+        ret             = cl_scanfile(round == 2 ? SCANFILES PATHSEP "clam.zip" : SCANFILES PATHSEP "clam.exe", &virname, NULL, engine, &options);
+        ck_assert_msg(ret != CL_CLEAN && ret != CL_VIRUS, "round %d: the scan returned %s although the PE signatures couldn't be loaded", round, cl_strerror(ret));
+    }
+    damage(-1, 0); /* undone */
+    memset(&options, 0, sizeof(options));
+    options.parse = ~0;
+    ret           = cl_scanfile(SCANFILES PATHSEP "clam.exe", &virname, NULL, engine, &options);
+    ck_assert_msg(ret == CL_VIRUS, "after the snapshot was repaired: %s", cl_strerror(ret));
+    cl_engine_free(engine);
+}
+END_TEST
+
 /* a build in a child process; with a file size limit if limit */
 static int build_in_child(rlim_t limit)
 {
@@ -576,6 +623,7 @@ Suite *test_precompiled_suite(void)
     tcase_add_test(tc, test_precompiled_corrupt);
     tcase_add_test(tc, test_precompiled_corrupt_metadata);
     tcase_add_loop_test(tc, test_precompiled_pe_reload, 0, 2);
+    tcase_add_loop_test(tc, test_precompiled_pe_load_failure, 0, 2);
     tcase_add_test(tc, test_precompiled_write_failure);
     tcase_add_test(tc, test_precompiled_replace_while_mapped);
     return s;
