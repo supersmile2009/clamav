@@ -71,6 +71,7 @@
 #include "filetypes.h"
 #include "filetypes_int.h"
 #include "readdb.h"
+#include "cse.h"
 #include "default.h"
 #include "dsig.h"
 #include "asn1.h"
@@ -1212,6 +1213,25 @@ static int cli_chkign(const struct cli_matcher *ignored, const char *signame, co
             ret = 1;
         } while (0);
 
+    if (norm_signame)
+        free(norm_signame);
+    return ret;
+}
+
+/* the ignore lists, by name only (for the compiled images' signatures, whose lines aren't at hand) */
+int cli_chkign_name(const struct cli_matcher *ignored, const char *signame)
+{
+    const char *md5_expected = NULL;
+    char *norm_signame;
+    int ret = 0;
+
+    if (!ignored || !signame)
+        return 0;
+    norm_signame = cli_signorm(signame);
+    if (norm_signame != NULL)
+        signame = norm_signame;
+    if (cli_bm_scanbuff((const unsigned char *)signame, strlen(signame), &md5_expected, NULL, ignored, 0, NULL, NULL, NULL) == CL_VIRUS && !md5_expected)
+        ret = 1;
     if (norm_signame)
         free(norm_signame);
     return ret;
@@ -2477,6 +2497,63 @@ static int cli_loadcbc(FILE *fs, struct cl_engine *engine, unsigned int *signo, 
                     cli_errmsg("Bytecode: unhandled bytecode kind %u\n", bc->kind);
                     return CL_EMALFDB;
             }
+    }
+    if (signo)
+        *signo += sigs;
+    return CL_SUCCESS;
+}
+
+/* Compiled images (cse.c): add a bytecode to this engine, as cli_loadcbc() does after cli_bytecode_load()
+ * (a placeholder for a bytecode parsed when it first runs, or a parsed one). The struct is moved (copied by value). */
+cl_error_t cse_register_bc(struct cl_engine *engine, struct cli_bc *src, unsigned int options, const char *dbname, unsigned int *signo)
+{
+    struct cli_all_bc *bcs = &engine->bcs;
+    struct cli_bc *bc;
+    unsigned sigs = 0, i;
+    int skip      = 0;
+    cl_error_t rc;
+
+    if ((rc = cli_initroots(engine, options)))
+        return rc;
+    bcs->all_bcs = cli_safer_realloc_or_free(bcs->all_bcs, sizeof(*bcs->all_bcs) * (bcs->count + 1));
+    if (!bcs->all_bcs)
+        return CL_EMEM;
+    bcs->count++;
+    bc     = &bcs->all_bcs[bcs->count - 1];
+    *bc    = *src;
+    bc->id = bcs->count;
+    if (bc->kind == BC_LOGICAL || bc->lsig) {
+        unsigned oldsigs = sigs;
+        if (!bc->lsig)
+            return CL_EMALFDB;
+        rc = load_oneldb(bc->lsig, 0, engine, options, dbname, 0, &sigs, bcs->count, NULL, &skip);
+        if (rc != CL_SUCCESS)
+            return rc;
+        if (skip) {
+            cli_bytecode_destroy(bc);
+            bcs->count--;
+            return CL_SUCCESS;
+        }
+        if (sigs == oldsigs)
+            return CL_EMALFDB;
+    }
+    if (bc->kind != BC_LOGICAL) {
+        if (bc->lsig)
+            bc->hook_lsig_id = ++engine->hook_lsig_ids;
+        if (bc->kind >= _BC_START_HOOKS && bc->kind < _BC_LAST_HOOK) {
+            unsigned hook       = bc->kind - _BC_START_HOOKS;
+            unsigned cnt        = ++engine->hooks_cnt[hook];
+            engine->hooks[hook] = cli_safer_realloc_or_free(engine->hooks[hook], sizeof(*engine->hooks[0]) * cnt);
+            if (!engine->hooks[hook])
+                return CL_EMEM;
+            engine->hooks[hook][cnt - 1] = bcs->count - 1;
+        } else if (bc->kind == BC_STARTUP) {
+            for (i = 0; i < bcs->count - 1; i++)
+                if (bcs->all_bcs[i].kind == BC_STARTUP)
+                    return CL_EMALFDB;
+        } else {
+            return CL_EMALFDB;
+        }
     }
     if (signo)
         *signo += sigs;
@@ -5109,9 +5186,12 @@ done:
     return num_signatures;
 }
 
-static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, unsigned int *signo, unsigned int options, void *sign_verifier)
+/* The database files cli_loaddbdir() loads from dirname, in its order (of daily.cld and daily.cvd only the
+ * newer one). With an engine, their signatures are counted into engine->num_total_signatures, as for a load.
+ * The caller frees the array and its strings. */
+cl_error_t cli_dbdir_files(const char *dirname, unsigned int options, struct cl_engine *engine, char ***files, size_t *nfiles)
 {
-    cl_error_t ret = CL_EOPEN;
+    cl_error_t ret = CL_SUCCESS;
 
     DIR *dd = NULL;
     struct dirent *dent;
@@ -5123,8 +5203,11 @@ static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, u
     struct db_ll_entry *head = NULL;
     struct db_ll_entry *iter;
     struct db_ll_entry *next;
+    char **out = NULL;
+    size_t n   = 0;
 
-    cli_dbgmsg("Loading databases from %s\n", dirname);
+    *files  = NULL;
+    *nfiles = 0;
 
     if ((dd = opendir(dirname)) == NULL) {
         cli_errmsg("cli_loaddbdir: Can't open directory %s\n", dirname);
@@ -5177,7 +5260,7 @@ static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, u
             /* load .ign and .ign2 files first */
             load_priority = DB_LOAD_PRIORITY_IGN;
 
-            engine->num_total_signatures += count_line_based_signatures(dbfile);
+            if (engine) engine->num_total_signatures += count_line_based_signatures(dbfile);
 
         } else if (!strcmp(dent->d_name, "daily.cld")) {
             /* The daily db must be loaded before main, this way, the
@@ -5194,7 +5277,7 @@ static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, u
                 }
 
                 /* Successfully opened the daily CLD file and read the header info. */
-                engine->num_total_signatures += daily_cld->sigs;
+                if (engine) engine->num_total_signatures += daily_cld->sigs;
             } else {
                 free(dbfile);
                 dbfile = NULL;
@@ -5212,7 +5295,7 @@ static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, u
                     goto done;
                 }
                 /* Successfully opened the daily CVD file and ready the header info. */
-                engine->num_total_signatures += daily_cvd->sigs;
+                if (engine) engine->num_total_signatures += daily_cvd->sigs;
             } else {
                 free(dbfile);
                 dbfile = NULL;
@@ -5222,12 +5305,12 @@ static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, u
         } else if (!strcmp(dent->d_name, "local.gdb")) {
             load_priority = DB_LOAD_PRIORITY_LOCAL_GDB;
 
-            engine->num_total_signatures += count_line_based_signatures(dbfile);
+            if (engine) engine->num_total_signatures += count_line_based_signatures(dbfile);
 
         } else if (!strcmp(dent->d_name, "daily.cfg")) {
             load_priority = DB_LOAD_PRIORITY_DAILY_CFG;
 
-            engine->num_total_signatures += count_line_based_signatures(dbfile);
+            if (engine) engine->num_total_signatures += count_line_based_signatures(dbfile);
 
         } else if ((options & CL_DB_OFFICIAL_ONLY) &&
                    !strstr(dirname, "clamav-") &&            // Official databases that are temp-files (in the process of updating).
@@ -5247,12 +5330,12 @@ static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, u
              * Therefore, we need to ensure the .crb rules are loaded prior */
             load_priority = DB_LOAD_PRIORITY_CRB;
 
-            engine->num_total_signatures += count_line_based_signatures(dbfile);
+            if (engine) engine->num_total_signatures += count_line_based_signatures(dbfile);
 
         } else {
             load_priority = DB_LOAD_PRIORITY_NORMAL;
 
-            engine->num_total_signatures += count_signatures(dbfile, engine, options);
+            if (engine) engine->num_total_signatures += count_signatures(dbfile, engine, options);
         }
 
         entry = malloc(sizeof(*entry));
@@ -5268,9 +5351,7 @@ static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, u
         cli_insertdbtoll(&head, entry);
     }
 
-    /* The list entries are stored in priority order, so now just loop through
-     * and load everything.
-     * NOTE: If there's a daily.cld and a daily.cvd, we'll only load whichever
+    /* NOTE: If there's a daily.cld and a daily.cvd, we'll only load whichever
      * has the highest version number.  If they have the same version number
      * we load daily.cld, since that will load faster (it won't attempt to
      * verify the digital signature of the db).
@@ -5278,6 +5359,7 @@ static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, u
      * TODO It'd be ideal if we treated all cld/cvd pairs like we do the daily
      * ones, and only loaded the one with the highest version. */
     for (iter = head; iter != NULL; iter = iter->next) {
+        char **grown;
 
         if (DB_LOAD_PRIORITY_DAILY_CLD == iter->load_priority) {
             /* iter is the daily.cld. If we also have the cvd and the cvd is newer, skip the cld. */
@@ -5291,19 +5373,29 @@ static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, u
                 continue;
             }
         }
-
-        ret = cli_load(iter->path, engine, signo, options, NULL, sign_verifier);
-        if (ret) {
-            cli_errmsg("cli_loaddbdir: error loading database %s\n", iter->path);
+        grown = realloc(out, (n + 1) * sizeof(*out));
+        if (!grown) {
+            ret = CL_EMEM;
             goto done;
         }
+        out        = grown;
+        out[n++]   = iter->path;
+        iter->path = NULL;
     }
+    *files  = out;
+    *nfiles = n;
+    out     = NULL;
 
 done:
     for (iter = head; iter != NULL; iter = next) {
         next = iter->next;
         free(iter->path);
         free(iter);
+    }
+    if (out) {
+        while (n)
+            free(out[--n]);
+        free(out);
     }
 
     if (NULL != dbfile) {
@@ -5321,6 +5413,43 @@ done:
     if (NULL != daily_cvd) {
         cl_cvdfree(daily_cvd);
     }
+
+    return ret;
+}
+
+static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, unsigned int *signo, unsigned int options, void *sign_verifier)
+{
+    cl_error_t ret = CL_EOPEN;
+    char **files   = NULL;
+    size_t nfiles  = 0, i;
+
+    cli_dbgmsg("Loading databases from %s\n", dirname);
+
+    ret = cli_dbdir_files(dirname, options, engine, &files, &nfiles);
+    if (ret != CL_SUCCESS)
+        goto done;
+    ret = CL_EOPEN;
+
+    for (i = 0; i < nfiles; i++) {
+        /* compiled images (cse.c): a file the image covers loads its residual part from the image */
+        if (cse_load_covered(engine, files[i], signo, options, &ret)) {
+            if (ret) {
+                cli_errmsg("cli_loaddbdir: error loading the residual part of %s\n", files[i]);
+                goto done;
+            }
+            continue;
+        }
+        ret = cli_load(files[i], engine, signo, options, NULL, sign_verifier);
+        if (ret) {
+            cli_errmsg("cli_loaddbdir: error loading database %s\n", files[i]);
+            goto done;
+        }
+    }
+
+done:
+    for (i = 0; i < nfiles; i++)
+        free(files[i]);
+    free(files);
 
     if (ret == CL_EOPEN)
         cli_errmsg("cli_loaddbdir: No supported database files found in %s\n", dirname);
@@ -5552,6 +5681,9 @@ cl_error_t cl_load(const char *path, struct cl_engine *engine, unsigned int *sig
             return ret;
         }
     }
+
+    /* compiled images: decides before the on-demand PE setup, which the images replace */
+    (void)cse_prepare(engine, path, dboptions);
 
     if (engine->pe_sigs_idle) {
         /* PE signatures on demand: load the rest now, and remember what to load them from */
@@ -6064,6 +6196,7 @@ cl_error_t cl_engine_free(struct cl_engine *engine)
         }
         TASK_COMPLETE();
 
+        cse_engine_free(engine);
         phishing_done(engine);
         TASK_COMPLETE();
 
@@ -6186,6 +6319,7 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
     if (!engine) {
         return CL_ENULLARG;
     }
+    cse_compile(engine); /* compiled image: its longest patterns set the scan window overlap */
 
     /*
      * Pre-calculate number of "major" tasks to complete for the progress callback

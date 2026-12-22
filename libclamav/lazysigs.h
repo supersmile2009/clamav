@@ -95,6 +95,12 @@ cl_error_t cli_pe_sigs_scan_error(void);
 void cli_pe_sigs_scan_reset(void);
 
 /**
+ * @brief The scan running in this thread needed signatures it couldn't use (e.g. a compiled image's PE part that
+ * can't be read): it fails like one whose PE signatures couldn't be loaded.
+ */
+void cli_pe_sigs_scan_fail(cl_error_t err);
+
+/**
  * @brief A scan starts / ends: the on-demand signatures are only freed after a pause in scanning.
  */
 void cli_lazy_scan_begin(struct cl_engine *engine);

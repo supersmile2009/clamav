@@ -40,6 +40,7 @@
 #include "matcher-pcre.h"
 #include "filetypes.h"
 #include "matcher.h"
+#include "cse.h"
 #include "lazysigs.h"
 #include "pe.h"
 #include "elf.h"
@@ -135,13 +136,20 @@ static inline cl_error_t matcher_run(const struct cli_matcher *root,
         perf_log_filter(0, length, root->type);
     }
 
+    /* compiled images: their signatures for this root, on this buffer */
+    if (ctx && mdata && (acmode & AC_SCAN_VIR) && cse_get(ctx->engine)) {
+        ret = cse_matcher_run(root, buffer, length, mdata, offset, tinfo, ctx);
+        if (ret != CL_SUCCESS)
+            return ret;
+    }
+
     orig_length = length;
     orig_buffer = buffer;
     orig_offset = offset;
     length -= pos;
     buffer += pos;
     offset += pos;
-    if (!root->ac_only) {
+    if (!root->ac_only && root->bm_patterns) { /* (compiled images: the BM patterns are all native, skip the empty pass) */
         perf_log_tries(0, 1, length);
         if (root->bm_offmode) {
             /* Don't use prefiltering for BM offset mode, since BM keeps tracks
@@ -634,6 +642,12 @@ cl_error_t cli_check_fp(cli_ctx *ctx, const char *vname)
                                        // If debug logging is enabled, we want to calculate SHA256 hashes for all layers.
                                        // Some users rely on the debug log output to create new FP signatures.
                                        cli_debug_flag;
+        if (cse_get(ctx->engine)) {
+            uint32_t m = cse_need(ctx->engine, CSE_HP_FP, (uint32_t)map->len);
+            for (hash_type = CLI_HASH_MD5; hash_type < CLI_HASH_AVAIL_TYPES; hash_type++)
+                if (m & (1u << hash_type))
+                    need_hash[hash_type] = true;
+        }
 
         /* Set fmap to need hash later if required.
          * This is an optimization so we can calculate all needed hashes in one pass. */
@@ -701,7 +715,8 @@ cl_error_t cli_check_fp(cli_ctx *ctx, const char *vname)
                     }
                 }
 
-                if (cli_hm_scan(hash, map->len, &virname, ctx->engine->hm_fp, hash_type) == CL_VIRUS) {
+                if (cli_hm_scan(hash, map->len, &virname, ctx->engine->hm_fp, hash_type) == CL_VIRUS ||
+                    (map->len && map->len != 0xffffffff && (virname = cse_lookup2(ctx->engine, CSE_HP_FP, hash_type, hash, (uint32_t)map->len)))) {
                     cli_dbgmsg("cli_check_fp: Found false positive detection for %s (fp sig: %s)\n", cli_hash_name(hash_type), virname);
 
                     source_len = strlen(virname) + strlen("false positive signature match: ") + 1;
@@ -719,7 +734,8 @@ cl_error_t cli_check_fp(cli_ctx *ctx, const char *vname)
                     status = CL_VERIFIED;
                     goto done;
                 }
-                if (cli_hm_scan_wild(hash, &virname, ctx->engine->hm_fp, hash_type) == CL_VIRUS) {
+                if (cli_hm_scan_wild(hash, &virname, ctx->engine->hm_fp, hash_type) == CL_VIRUS ||
+                    (virname = cse_lookup2(ctx->engine, CSE_HP_FP, hash_type, hash, 0))) {
                     cli_dbgmsg("cli_check_fp: Found false positive detection for %s (fp sig: %s)\n", cli_hash_name(hash_type), virname);
 
                     source_len = strlen(virname) + strlen("false positive signature match: ") + 1;
@@ -1129,6 +1145,12 @@ cl_error_t cli_exp_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_ac_da
     uint32_t i;
     cl_error_t status = CL_SUCCESS;
 
+    if (cse_get(ctx->engine)) {
+        status = cse_exp_eval(ctx, root, acdata, target_info);
+        if (CL_SUCCESS != status)
+            return status;
+    }
+
     if (root->ac_lsig_always_ready && acdata->lsig_hits) {
         /* Only the lsigs that got a subsig match plus those that can match without one, in id order as below.
          * The others can't match, and reading them all touches every lsig after every scan. */
@@ -1204,6 +1226,7 @@ cl_error_t cli_scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, str
 
 static cl_error_t scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, struct cli_matched_type **ftoffset, unsigned int acmode, struct cli_ac_result **acres)
 {
+    const struct cse_img *cse_img = cse_get(ctx->engine); /* compiled image signatures */
     const unsigned char *buff;
     cl_error_t ret = CL_CLEAN, type = CL_CLEAN;
 
@@ -1387,7 +1410,7 @@ static cl_error_t scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, 
     hdb = ctx->engine->hm_hdb;
     fp  = ctx->engine->hm_fp;
 
-    if (!filetype_only && hdb) {
+    if (!filetype_only && (hdb || cse_img)) {
         /* We're not just doing file typing, we're checking for viruses.
            So we need to compute the hash sigs, if there are any.
 
@@ -1409,6 +1432,12 @@ static cl_error_t scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, 
                                        cli_hm_have_wild(hdb, CLI_HASH_SHA2_256) ||
                                        cli_hm_have_size(fp, CLI_HASH_SHA2_256, ctx->fmap->len) ||
                                        cli_hm_have_wild(fp, CLI_HASH_SHA2_256);
+        if (cse_img) {
+            uint32_t m = cse_need(ctx->engine, CSE_HP_FILE, (uint32_t)ctx->fmap->len) | cse_need(ctx->engine, CSE_HP_FP, (uint32_t)ctx->fmap->len);
+            for (hash_type = CLI_HASH_MD5; hash_type < CLI_HASH_AVAIL_TYPES; hash_type++)
+                if (m & (1u << hash_type))
+                    need_hash[hash_type] = true;
+        }
 
         /*
          * Initialize hash contexts for the hashes that we need to compute.
@@ -1468,7 +1497,7 @@ static cl_error_t scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, 
 
             /* if (bytes <= (maxpatlen * (offset!=0))), it means the last window finished the file hashing *
              *   since the last window is responsible for adding intersection between windows (maxpatlen)  */
-            if (hdb && (bytes > (maxpatlen * (offset != 0)))) {
+            if ((hdb || cse_img) && (bytes > (maxpatlen * (offset != 0)))) {
                 const void *data  = buff + maxpatlen * (offset != 0);
                 uint32_t data_len = bytes - maxpatlen * (offset != 0);
 
@@ -1494,7 +1523,7 @@ static cl_error_t scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, 
         offset += bytes - maxpatlen;
     }
 
-    if (!filetype_only && hdb) {
+    if (!filetype_only && (hdb || cse_img)) {
         /* We're not just doing file typing, we're scanning for malware.
            So we need to check the hash sigs, if there are any. */
         for (hash_type = CLI_HASH_MD5; hash_type < CLI_HASH_AVAIL_TYPES; hash_type++) {
@@ -1538,12 +1567,27 @@ static cl_error_t scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, 
                     goto done;
                 }
             }
+            if (cse_img && ctx->fmap->len && ctx->fmap->len != 0xffffffff &&
+                (virname = cse_lookup2(ctx->engine, CSE_HP_FILE, hash_type, hash, (uint32_t)ctx->fmap->len)) &&
+                !(ctx->engine->ignored && cli_chkign_name(ctx->engine->ignored, virname))) {
+                ret = cli_append_virus(ctx, virname);
+                if (ret != CL_SUCCESS) {
+                    goto done;
+                }
+            }
 
             /* Do hash scan checking hash sigs with wildcard size.
              * This part is fast, so we aren't checking if there are any hash sigs for this type of hash with wildcard size */
             ret = cli_hm_scan_wild(hash, &virname_w, hdb, hash_type);
             if (ret == CL_VIRUS) {
                 /* Matched with size-agnostic hash ... */
+                ret = cli_append_virus(ctx, virname_w);
+                if (ret != CL_SUCCESS) {
+                    goto done;
+                }
+            }
+            if (cse_img && (virname_w = cse_lookup2(ctx->engine, CSE_HP_FILE, hash_type, hash, 0)) &&
+                !(ctx->engine->ignored && cli_chkign_name(ctx->engine->ignored, virname_w))) {
                 ret = cli_append_virus(ctx, virname_w);
                 if (ret != CL_SUCCESS) {
                     goto done;

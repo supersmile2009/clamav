@@ -35,6 +35,7 @@
 #include "others.h"
 #include "pe.h"
 #include "bytecode.h"
+#include "cse.h"
 #include "bytecode_priv.h"
 #include "bytecode_detect.h"
 #include "readdb.h"
@@ -2121,7 +2122,7 @@ static int calc_gepz(struct cli_bc *bc, struct cli_bc_func *func, uint16_t tid, 
     return 1;
 }
 
-static cl_error_t cli_bytecode_prepare_interpreter(struct cli_bc *bc)
+cl_error_t cli_bytecode_prepare_interpreter(struct cli_bc *bc)
 {
     unsigned i, j, k;
     uint64_t *gmap;
@@ -2830,6 +2831,8 @@ cl_error_t cli_bytecode_runlsig(cli_ctx *cctx, struct cli_target_info *tinfo,
 
     if (bc_idx == 0)
         return CL_ENULLARG;
+    if (CL_SUCCESS != (ret = cse_bc_ensure(cctx->engine, bc)))
+        return ret;
 
     if (NULL != bc->lsig) {
         bc_name = bc->lsig;
@@ -2917,6 +2920,10 @@ cl_error_t cli_bytecode_runhook(cli_ctx *cctx, const struct cl_engine *engine, s
                 !cli_bitset_test(cctx->hook_lsig_matches, bc->hook_lsig_id - 1))
                 continue;
             cli_dbgmsg("Bytecode: executing bytecode %u (lsig matched)\n", bc->id);
+        }
+        if (CL_SUCCESS != cse_bc_ensure(engine, bc)) {
+            errorflag = 1;
+            continue;
         }
         cli_bytecode_context_setfuncid(ctx, bc, 0);
         ret = cli_bytecode_run(&engine->bcs, bc, ctx);

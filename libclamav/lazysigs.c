@@ -36,6 +36,7 @@
 #endif
 
 #include "lazysigs.h"
+#include "cse.h"
 #include "others.h"
 #include "names.h"
 #include "mpool.h"
@@ -290,6 +291,12 @@ void cli_pe_sigs_scan_reset(void)
     scan_error = CL_SUCCESS;
 }
 
+void cli_pe_sigs_scan_fail(cl_error_t err)
+{
+    if (CL_SUCCESS == scan_error)
+        scan_error = err;
+}
+
 cl_error_t cli_pe_sigs_acquire(struct cl_engine *engine)
 {
     struct cli_lazy_sigs *lz = engine->lazy;
@@ -325,6 +332,8 @@ void cli_lazy_scan_begin(struct cl_engine *engine)
 {
     struct cli_lazy_sigs *lz = engine->lazy;
 
+    cse_scan_begin_engine(engine);
+
     if (!lz)
         return;
     pthread_mutex_lock(&lz->lock);
@@ -335,6 +344,8 @@ void cli_lazy_scan_begin(struct cl_engine *engine)
 void cli_lazy_scan_end(struct cl_engine *engine)
 {
     struct cli_lazy_sigs *lz = engine->lazy;
+
+    cse_scan_end_engine(engine);
 
     if (!lz)
         return;
@@ -350,6 +361,9 @@ cl_error_t cl_engine_release_idle(struct cl_engine *engine)
     struct cli_lazy_sigs *lz;
     cl_error_t ret = CL_BREAK;
 
+    if (engine && (ret = cse_release_idle_engine(engine)) != CL_ENULLARG)
+        return ret; /* a compiled image releases its own PE part */
+    ret = CL_BREAK;
     if (!engine || !(lz = engine->lazy) || !engine->pe_sigs_idle)
         return CL_BREAK;
     pthread_mutex_lock(&lz->lock);

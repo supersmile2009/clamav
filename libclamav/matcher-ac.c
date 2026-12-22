@@ -39,6 +39,7 @@
 #include "names.h"
 #include "matcher.h"
 #include "matcher-ac.h"
+#include "cse.h"
 #include "filetypes.h"
 #include "str.h"
 #include "readdb.h"
@@ -1502,6 +1503,9 @@ cl_error_t cli_ac_initdata(struct cli_ac_data *data, uint32_t partsigs, uint32_t
 {
     unsigned int i;
 
+    if (cse_nimg)
+        cse_state_free((size_t)data); /* compiled images: this data's match state */
+
     UNUSEDPARAM(tracklen);
 
     if (!data) {
@@ -1686,6 +1690,9 @@ cl_error_t cli_ac_caloff(const struct cli_matcher *root, struct cli_ac_data *dat
 void cli_ac_freedata(struct cli_ac_data *data)
 {
     uint32_t i;
+
+    if (cse_nimg)
+        cse_state_free((size_t)data);
 
     if (!data)
         return;

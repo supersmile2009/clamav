@@ -65,6 +65,7 @@
 #include "clamav.h"
 #include "others.h"
 #include "pe.h"
+#include "cse.h"
 #include "lazysigs.h"
 #include "petite.h"
 #include "fsg.h"
@@ -547,8 +548,9 @@ static cl_error_t scan_pe_mdb(cli_ctx *ctx, struct cli_exe_section *exe_section)
 
     /* pick hashtypes to generate */
     for (type = CLI_HASH_MD5; type < CLI_HASH_AVAIL_TYPES; type++) {
-        foundsize[type] = cli_hm_have_size(mdb_sect, type, exe_section->rsz);
-        foundwild[type] = cli_hm_have_wild(mdb_sect, type);
+        foundsize[type] = cli_hm_have_size(mdb_sect, type, exe_section->rsz) ||
+                          cse_have_size_e(ctx->engine, CSE_HP_PESECT, type, exe_section->rsz);
+        foundwild[type] = cli_hm_have_wild(mdb_sect, type) || cse_have_wild_e(ctx->engine, CSE_HP_PESECT, type);
         if (foundsize[type] || foundwild[type]) {
             hashset[type] = malloc(cli_hash_len(type));
             if (!hashset[type]) {
@@ -608,7 +610,21 @@ static cl_error_t scan_pe_mdb(cli_ctx *ctx, struct cli_exe_section *exe_section)
                 break;
             }
         }
+        if (foundsize[type] && exe_section->rsz && (virname = cse_lookup2(ctx->engine, CSE_HP_PESECT, type, hashset[type], exe_section->rsz)) &&
+            !(ctx->engine->ignored && cli_chkign_name(ctx->engine->ignored, virname))) {
+            ret = cli_append_virus(ctx, virname);
+            if (ret != CL_SUCCESS) {
+                break;
+            }
+        }
         if (foundwild[type] && cli_hm_scan_wild(hashset[type], &virname, mdb_sect, type) == CL_VIRUS) {
+            ret = cli_append_virus(ctx, virname);
+            if (ret != CL_SUCCESS) {
+                break;
+            }
+        }
+        if (foundwild[type] && (virname = cse_lookup2(ctx->engine, CSE_HP_PESECT, type, hashset[type], 0)) &&
+            !(ctx->engine->ignored && cli_chkign_name(ctx->engine->ignored, virname))) {
             ret = cli_append_virus(ctx, virname);
             if (ret != CL_SUCCESS) {
                 break;
@@ -2547,7 +2563,7 @@ static cl_error_t scan_pe_imp(cli_ctx *ctx, struct cli_exe_info *peinfo)
 
     /* pick hashtypes to generate */
     for (type = CLI_HASH_MD5; type < CLI_HASH_AVAIL_TYPES; type++) {
-        genhash[type] = cli_hm_have_any(imp, type);
+        genhash[type] = cli_hm_have_any(imp, type) || cse_have_any_e(ctx->engine, CSE_HP_IMP, type);
         if (genhash[type]) {
             hashset[type] = malloc(cli_hash_len(type));
             if (!hashset[type]) {
@@ -2605,7 +2621,21 @@ static cl_error_t scan_pe_imp(cli_ctx *ctx, struct cli_exe_info *peinfo)
                 break;
             }
         }
+        if (hashset[type] && impsz && impsz != 0xffffffff && (virname = cse_lookup2(ctx->engine, CSE_HP_IMP, type, hashset[type], impsz)) &&
+            !(ctx->engine->ignored && cli_chkign_name(ctx->engine->ignored, virname))) {
+            ret = cli_append_virus(ctx, virname);
+            if (ret != CL_SUCCESS) {
+                break;
+            }
+        }
         if (cli_hm_scan_wild(hashset[type], &virname, imp, type) == CL_VIRUS) {
+            cli_append_virus(ctx, virname);
+            if (ret != CL_SUCCESS) {
+                break;
+            }
+        }
+        if (hashset[type] && (virname = cse_lookup2(ctx->engine, CSE_HP_IMP, type, hashset[type], 0)) &&
+            !(ctx->engine->ignored && cli_chkign_name(ctx->engine->ignored, virname))) {
             cli_append_virus(ctx, virname);
             if (ret != CL_SUCCESS) {
                 break;
@@ -2848,7 +2878,7 @@ static int scanpe(cli_ctx *ctx)
             if (SCAN_HEURISTICS && (DCONF & PE_CONF_POLIPOS) && /*!*peinfo->sections[i].sname &&*/ peinfo->sections[i].vsz > 40000 && peinfo->sections[i].vsz < 70000 && peinfo->sections[i].chr == 0xe0000060) polipos = i;
 
             /* check hash section sigs */
-            if ((DCONF & PE_CONF_MD5SECT) && ctx->engine->hm_mdb) {
+            if ((DCONF & PE_CONF_MD5SECT) && (ctx->engine->hm_mdb || cse_get(ctx->engine))) {
                 ret = scan_pe_mdb(ctx, &(peinfo->sections[i]));
                 if (ret != CL_SUCCESS) {
                     if (ret != CL_VIRUS) {
@@ -2941,7 +2971,7 @@ static int scanpe(cli_ctx *ctx)
 
     /* Attempt to run scans on import table */
     /* Run if there are existing signatures and/or preclassing */
-    if (DCONF & PE_CONF_IMPTBL && (ctx->engine->hm_imp || ctx->this_layer_metadata_json)) {
+    if (DCONF & PE_CONF_IMPTBL && (ctx->engine->hm_imp || cse_get(ctx->engine) || ctx->this_layer_metadata_json)) {
         ret = scan_pe_imp(ctx, peinfo);
         switch (ret) {
             case CL_SUCCESS:

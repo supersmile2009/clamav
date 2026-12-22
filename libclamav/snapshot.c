@@ -120,7 +120,7 @@ cl_error_t cli_precompiled_set_num(struct cl_engine *engine, enum cl_engine_fiel
     struct snap_cfg *c;
     cl_error_t ret = CL_SUCCESS;
 
-    if (field == CL_ENGINE_PRECOMPILED && num != CL_PRECOMPILED_NO && num != CL_PRECOMPILED_SNAPSHOT) {
+    if (field == CL_ENGINE_PRECOMPILED && num != CL_PRECOMPILED_NO && num != CL_PRECOMPILED_SNAPSHOT && num != CL_PRECOMPILED_COMPILED) {
         cli_warnmsg("cl_engine_set_num: precompiled database type %lld isn't supported by this build\n", num);
         return CL_EARG;
     }
@@ -226,7 +226,7 @@ cl_error_t cli_precompiled_settings_apply(struct cl_engine *engine, const struct
     return cli_precompiled_set_str(engine, settings->precompiled_dir);
 }
 
-static void set_loaded(const struct cl_engine *engine, uint32_t kind)
+void cli_precompiled_set_loaded(const struct cl_engine *engine, uint32_t kind)
 {
     struct snap_cfg *c;
 
@@ -1234,6 +1234,8 @@ cl_error_t cl_precompiled_build(const struct cl_settings *settings, const char *
     memset(&after, 0, sizeof(after));
     if (!dbdir)
         return CL_ENULLARG;
+    if (kind == CL_PRECOMPILED_COMPILED)
+        return cli_compiled_build(settings, dbdir, dboptions, outdir); /* cse.c */
     if (kind != CL_PRECOMPILED_SNAPSHOT) {
         cli_errmsg("cl_precompiled_build: precompiled database type %u isn't supported by this build\n", kind);
         return CL_EARG;
@@ -2010,7 +2012,7 @@ cl_error_t cli_snapshot_load(struct cl_engine *engine, const char *dbdir, unsign
         cli_snapshot_free(s);
         return ret;
     }
-    set_loaded(engine, CL_PRECOMPILED_SNAPSHOT);
+    cli_precompiled_set_loaded(engine, CL_PRECOMPILED_SNAPSHOT);
     if (signo)
         *signo += h.signo;
     cli_dbgmsg("snapshot: loaded %s in %.3f s (tables %.3f s, records and databases %.3f s)\n", path, now() - t0, t1 - t0, now() - t1);

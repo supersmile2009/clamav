@@ -39,6 +39,7 @@
 #include "others.h"
 #include "htmlnorm.h"
 #include "phishcheck.h"
+#include "cse.h"
 #include "phish_domaincheck_db.h"
 #include "phish_allow_list.h"
 #include "regex_list.h"
@@ -732,6 +733,8 @@ cl_error_t phishingScan(cli_ctx* ctx, tag_arguments_t* hrefs)
     if (!pchk || pchk->is_disabled) {
         goto done;
     }
+    if (hrefs->count)
+        cse_phish_ensure(ctx->engine); /* compiled images: the phishing lists are loaded at the first URL check */
 
     for (i = 0; i < hrefs->count; i++) {
         struct url_check urls;

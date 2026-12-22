@@ -357,7 +357,7 @@ enum cl_engine_field {
 /* CL_ENGINE_PRECOMPILED */
 #define CL_PRECOMPILED_NO 0
 #define CL_PRECOMPILED_SNAPSHOT 1 /** a snapshot of the compiled engine */
-#define CL_PRECOMPILED_COMPILED 2 /** reserved */
+#define CL_PRECOMPILED_COMPILED 2 /** the database directory compiled into one image, matched directly from it */
 
 /* CL_ENGINE_PRECOMPILED_MODE */
 #define CL_PRECOMPILED_MODE_MMAP 0 /** map its tables (shared, reclaimable page cache) */
@@ -528,7 +528,8 @@ extern cl_error_t cl_engine_release_idle(struct cl_engine *engine);
  *                   the ones of the engines that will load it: they're part of its key.
  * @param dbdir      The database directory.
  * @param dboptions  The cl_load() options.
- * @param kind       CL_PRECOMPILED_SNAPSHOT.
+ * @param kind       CL_PRECOMPILED_SNAPSHOT or CL_PRECOMPILED_COMPILED (does nothing if the compiled image is up to
+ *                   date).
  * @param outdir     Where to write it, NULL for dbdir/precompiled (created if missing).
  * @return CL_SUCCESS; CL_ELOCK if another build of that directory is running; CL_EBUSY if the databases changed
  *         during the build; CL_EFORMAT if they have something a precompiled database can't keep (YARA rules).

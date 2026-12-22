@@ -229,4 +229,6 @@ cl_error_t cli_yara_init(struct cl_engine *engine);
 void cli_yara_free(struct cl_engine *engine);
 #endif
 
+int cli_chkign_name(const struct cli_matcher *ignored, const char *signame);
+
 #endif

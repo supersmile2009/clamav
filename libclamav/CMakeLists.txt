@@ -236,6 +236,7 @@ set(LIBCLAMAV_SOURCES
     lsigs.c             lsigs.h
     lazysigs.c          lazysigs.h
     snapshot.c          snapshot.h
+    cse.c               cse.h
     others.c
     perflogging.c       perflogging.h
     scan_layer.c        scan_layer.h
