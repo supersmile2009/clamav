@@ -611,6 +611,66 @@ START_TEST(test_precompiled_replace_while_mapped)
 }
 END_TEST
 
+/* the same databases give the same file, byte for byte: built here and in another process */
+START_TEST(test_precompiled_reproducible)
+{
+    char other[1100], path[1200];
+    FILE *a, *b;
+    pid_t pid;
+    int status, ca, cb;
+    long off = 0;
+
+    snprintf(other, sizeof(other), "%s" PATHSEP "other", tmp);
+    build(DBOPTS);
+    pid = fork();
+    ck_assert(pid >= 0);
+    if (!pid)
+        _exit(cl_precompiled_build(NULL, dbdir, DBOPTS, CL_PRECOMPILED_SNAPSHOT, other) == CL_SUCCESS ? 0 : 1);
+    ck_assert(waitpid(pid, &status, 0) == pid);
+    ck_assert_msg(WIFEXITED(status) && !WEXITSTATUS(status), "the second build failed");
+    snprintf(path, sizeof(path), "%s" PATHSEP "engine.snapshot", other);
+    a = fopen(snapfile, "rb");
+    b = fopen(path, "rb");
+    ck_assert(a && b);
+    do {
+        ca = getc(a);
+        cb = getc(b);
+        ck_assert_msg(ca == cb, "the builds differ at byte %ld", off);
+        off++;
+    } while (ca != EOF);
+    fclose(a);
+    fclose(b);
+}
+END_TEST
+
+/* the signature count is the one of a normal load with the PE signatures, also when they're loaded on demand */
+START_TEST(test_precompiled_signature_count)
+{
+    struct cl_engine *engine;
+    unsigned int normal = 0, sigs, idle;
+
+    write_file(dbdir, "test.mdb", "4096:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:Snap.Test.Section\n544:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:Snap.Test.Section2\n");
+    engine = cl_engine_new();
+    ck_assert(engine != NULL);
+    ck_assert(cl_load(dbdir, engine, &normal, DBOPTS) == CL_SUCCESS);
+    cl_engine_free(engine);
+    build(DBOPTS);
+    for (idle = 0; idle < 2; idle++) {
+        engine = cl_engine_new();
+        ck_assert(engine != NULL);
+        if (idle)
+            ck_assert(cl_engine_set_num(engine, CL_ENGINE_PE_SIGS_IDLE, 3600) == CL_SUCCESS);
+        ck_assert(cl_engine_set_num(engine, CL_ENGINE_PRECOMPILED, CL_PRECOMPILED_SNAPSHOT) == CL_SUCCESS);
+        sigs = 0;
+        ck_assert(cl_load(dbdir, engine, &sigs, DBOPTS) == CL_SUCCESS);
+        ck_assert(cl_engine_compile(engine) == CL_SUCCESS);
+        ck_assert(loaded_snapshot(engine));
+        ck_assert_msg(sigs == normal, "%s: %u signatures, a normal load %u", idle ? "PE on demand" : "PE at start", sigs, normal);
+        cl_engine_free(engine);
+    }
+}
+END_TEST
+
 Suite *test_precompiled_suite(void)
 {
     Suite *s    = suite_create("precompiled");
@@ -625,6 +685,8 @@ Suite *test_precompiled_suite(void)
     tcase_add_loop_test(tc, test_precompiled_pe_reload, 0, 2);
     tcase_add_loop_test(tc, test_precompiled_pe_load_failure, 0, 2);
     tcase_add_test(tc, test_precompiled_write_failure);
+    tcase_add_test(tc, test_precompiled_reproducible);
+    tcase_add_test(tc, test_precompiled_signature_count);
     tcase_add_test(tc, test_precompiled_replace_while_mapped);
     return s;
 }
