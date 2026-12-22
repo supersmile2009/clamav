@@ -782,6 +782,7 @@ cl_error_t cl_engine_set_num(struct cl_engine *engine, enum cl_engine_field fiel
             break;
         case CL_ENGINE_PRECOMPILED:
         case CL_ENGINE_PRECOMPILED_MODE:
+        case CL_ENGINE_PRECOMPILED_BUILD:
             if (engine->dboptions & CL_DB_COMPILED) {
                 cli_errmsg("cl_engine_set_num: the precompiled database settings can't be changed after the engine is compiled\n");
                 return CL_EARG;
@@ -962,6 +963,7 @@ long long cl_engine_get_num(const struct cl_engine *engine, enum cl_engine_field
         case CL_ENGINE_PRECOMPILED:
         case CL_ENGINE_PRECOMPILED_MODE:
         case CL_ENGINE_PRECOMPILED_LOADED:
+        case CL_ENGINE_PRECOMPILED_BUILD:
             return cli_precompiled_get_num(engine, field);
         case CL_ENGINE_TMPDIR_RECURSION:
             return engine->engine_options & ENGINE_OPTIONS_TMPDIR_RECURSION;

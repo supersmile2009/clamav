@@ -59,7 +59,6 @@
 #include "idmef_logging.h"
 
 #include "server.h"
-#include "precompiled.h"
 #include "thrmgr.h"
 #include "session.h"
 #include "clamd_others.h"
@@ -259,8 +258,8 @@ static void *reload_th(void *arg)
     }
 
     logg(LOGG_INFO, "Database correctly reloaded (%u signatures)\n", sigs);
-    /* the precompiled database of the new databases, if it should be used and isn't there yet */
-    precompiled_after_load(engine, rldata->dbdir, rldata->dboptions);
+    if (cl_engine_get_num(engine, CL_ENGINE_PRECOMPILED_LOADED, NULL) != CL_PRECOMPILED_NO)
+        logg(LOGG_INFO, "Loaded the engine from the precompiled database\n");
     status = CL_SUCCESS;
 
 done:

@@ -283,7 +283,7 @@ Load the signatures for Windows executables (PE files, about two thirds of the e
 Default: 1800 (30 minutes)
 .TP
 \fBPrecompiledDatabase no|snapshot|compiled\fR
-Load a precompiled database instead of the signature databases, when one matches them. no: always load the databases. snapshot: a snapshot of the engine compiled from them, written after a normal load (see PrecompiledDatabaseAutoBuild and \fBsigtool \-\-build\-precompiled\fR); starting from it takes a fraction of a second instead of seconds, with the same detection. It is used only if it was built from the same database files, with the same load options, by the same libclamav build; otherwise clamd loads the databases. compiled: the signatures compiled into one image that scans match directly (bytecode and the phishing lists are loaded when first needed); the same rules and the same detection. Precompiled databases are supported on Linux.
+Load a precompiled database instead of the signature databases, when one matches them. no: always load the databases. snapshot: a snapshot of the engine compiled from them, built by clamd (see PrecompiledDatabaseAutoBuild) or by \fBsigtool \-\-build\-precompiled\fR; starting from it takes a fraction of a second instead of seconds, with the same detection. It is used only if it was built from the same database files, with the same load options, by the same libclamav build. compiled: the signatures compiled into one image that scans match directly (bytecode and the phishing lists are loaded when first needed); the same rules and the same detection. Precompiled databases are supported on Linux.
 .br
 Default: no
 .TP
@@ -298,7 +298,7 @@ How the precompiled database's tables are loaded. mmap: mapped from the file; on
 Default: mmap
 .TP
 \fBPrecompiledDatabaseAutoBuild BOOL\fR
-When the precompiled database is missing or doesn't match the databases (as after each database update), load the databases and then build it in the background, at the lowest CPU and I/O priority, without delaying scans. The next start or database reload uses it. Building it takes about as long and as much memory as loading the databases with the PE signatures.
+When the precompiled database is missing or doesn't match the databases (as after each database update, or with another ClamAV version), build it before loading: clamd starts, or reloads, once it's done (~20 seconds with the official databases), and loads from it. If something else is already building it, clamd waits for that. If it can't be built, clamd loads the databases. no: load the databases, without building it.
 .br
 Default: yes
 .TP

@@ -274,6 +274,21 @@ static int loaded_snapshot(struct cl_engine *engine)
     return cl_engine_get_num(engine, CL_ENGINE_PRECOMPILED_LOADED, NULL) == CL_PRECOMPILED_SNAPSHOT;
 }
 
+/* make the snapshot stale: the next build writes it again (it does nothing for a current one) */
+static void touch_db(void)
+{
+    static int n;
+    char path[1100];
+    struct stat sb;
+    struct utimbuf ut;
+
+    snprintf(path, sizeof(path), "%s" PATHSEP "test.ndb", dbdir);
+    ck_assert(!stat(path, &sb));
+    ut.actime  = sb.st_atime;
+    ut.modtime = sb.st_mtime + ++n;
+    ck_assert(!utime(path, &ut));
+}
+
 static void build(unsigned int dboptions)
 {
     ck_assert_msg(cl_precompiled_build(NULL, dbdir, dboptions, CL_PRECOMPILED_SNAPSHOT, NULL) == CL_SUCCESS, "cl_precompiled_build");
@@ -575,10 +590,13 @@ START_TEST(test_precompiled_write_failure)
     struct cl_engine *engine;
     DIR *dd;
     struct dirent *de;
+    unsigned int sigs = 0;
 
     /* in child processes: the limit would also stop the test framework's own files, and they start clean */
     ck_assert_msg(build_in_child(0) == 0, "the first build failed");
     ck_assert(!stat(snapfile, &before));
+    ck_assert_msg(build_in_child(64 * 1024) == 0, "a build of a current snapshot didn't leave it as it is");
+    touch_db();
     ck_assert_msg(build_in_child(64 * 1024) == 1, "the limited build didn't fail");
     ck_assert(!stat(snapfile, &after));
     ck_assert_msg(before.st_ino == after.st_ino && before.st_size == after.st_size && before.st_mtime == after.st_mtime, "the old snapshot changed");
@@ -587,8 +605,19 @@ START_TEST(test_precompiled_write_failure)
     while ((de = readdir(dd)))
         ck_assert_msg(strncmp(de->d_name, ".engine.snapshot.", 17), "temporary file %s left", de->d_name);
     closedir(dd);
-    engine = load(CL_PRECOMPILED_SNAPSHOT, CL_PRECOMPILED_MODE_MMAP, 0, DBOPTS);
-    ck_assert(loaded_snapshot(engine));
+    /* CL_ENGINE_PRECOMPILED_BUILD: cl_load() replaces the stale one and loads from it */
+    engine = cl_engine_new();
+    ck_assert(engine != NULL);
+    ck_assert(cl_engine_set_num(engine, CL_ENGINE_PRECOMPILED, CL_PRECOMPILED_SNAPSHOT) == CL_SUCCESS);
+    ck_assert(cl_load(dbdir, engine, &sigs, DBOPTS) == CL_SUCCESS);
+    ck_assert_msg(!loaded_snapshot(engine), "a stale snapshot was used");
+    cl_engine_free(engine);
+    engine = cl_engine_new();
+    ck_assert(engine != NULL);
+    ck_assert(cl_engine_set_num(engine, CL_ENGINE_PRECOMPILED, CL_PRECOMPILED_SNAPSHOT) == CL_SUCCESS);
+    ck_assert(cl_engine_set_num(engine, CL_ENGINE_PRECOMPILED_BUILD, 1) == CL_SUCCESS);
+    ck_assert(cl_load(dbdir, engine, &sigs, DBOPTS) == CL_SUCCESS);
+    ck_assert_msg(loaded_snapshot(engine), "the snapshot wasn't built and used");
     cl_engine_free(engine);
 }
 END_TEST
@@ -598,11 +627,16 @@ START_TEST(test_precompiled_replace_while_mapped)
 {
     char *ref = reference(DBOPTS), *got;
     struct cl_engine *engine;
+    struct stat before, after;
 
     build(DBOPTS);
     engine = load(CL_PRECOMPILED_SNAPSHOT, CL_PRECOMPILED_MODE_MMAP, 3600, DBOPTS);
     ck_assert(loaded_snapshot(engine));
+    ck_assert(!stat(snapfile, &before));
+    touch_db();
     build(DBOPTS);
+    ck_assert(!stat(snapfile, &after));
+    ck_assert_msg(before.st_ino != after.st_ino, "the snapshot wasn't replaced");
     got = scan_all(engine);
     assert_same(ref, got, "after the snapshot was replaced");
     cl_engine_free(engine);

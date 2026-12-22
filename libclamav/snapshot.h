@@ -62,6 +62,9 @@ const char *cli_precompiled_get_str(const struct cl_engine *engine);
 void cli_precompiled_engine_free(const struct cl_engine *engine);
 /* what an engine was loaded from (CL_ENGINE_PRECOMPILED_LOADED) */
 void cli_precompiled_set_loaded(const struct cl_engine *engine, uint32_t kind);
+/* cl_load() found no usable precompiled database at path (why, or NULL: it doesn't exist): with
+ * CL_ENGINE_PRECOMPILED_BUILD, build it now. True if it was built: try again */
+int cli_precompiled_build_missing(const struct cl_engine *engine, const char *dbdir, unsigned int dboptions, const char *path, const char *why);
 /* cl_precompiled_build(CL_PRECOMPILED_COMPILED) (cse.c) */
 cl_error_t cli_compiled_build(const struct cl_settings *settings, const char *dbdir, unsigned int dboptions, const char *outdir);
 void cli_precompiled_settings_copy(const struct cl_engine *engine, struct cl_settings *settings);

@@ -485,6 +485,7 @@ struct cl_settings {
     uint32_t pe_sigs_idle;
     uint32_t precompiled;      /* CL_ENGINE_PRECOMPILED */
     uint32_t precompiled_mode; /* CL_ENGINE_PRECOMPILED_MODE */
+    uint32_t precompiled_build; /* CL_ENGINE_PRECOMPILED_BUILD */
     char *precompiled_dir;     /* CL_ENGINE_PRECOMPILED_DIR */
     char *certs_directory;     /* CL_ENGINE_CVDCERTSDIR */
 

@@ -274,12 +274,12 @@ Example
 #PrecompiledDatabaseMode read
 
 # When the precompiled database is missing or doesn't match the databases (as
-# after each database update), load the databases and then build it in the
-# background, at the lowest CPU and I/O priority, without delaying scans. The
-# next start or database reload uses it. Building it takes about as long and as
-# much memory as loading the databases with the PE signatures. To build it
-# outside clamd instead (from freshclam's OnUpdateExecute, or in another
-# container), use: sigtool --build-precompiled=snapshot (or =compiled)
+# after each database update), build it before loading: clamd starts, or reloads,
+# once it's done (about 20 seconds with the official databases), and loads from
+# it. If something else is already building it, clamd waits for that. If it can't
+# be built, clamd loads the databases. To have it ready before clamd needs it,
+# build it from freshclam's OnUpdateExecute, or in another container, with:
+# sigtool --build-precompiled=snapshot (or =compiled)
 # Default: yes
 #PrecompiledDatabaseAutoBuild no
 

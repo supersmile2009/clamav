@@ -35,14 +35,10 @@
 int clamd_conf_load_options(const struct optstruct *opts, struct cl_engine *engine, unsigned int *dboptions, int verbose);
 
 /**
- * @brief The precompiled database options of clamd.conf (PrecompiledDatabase*), for the databases in dbdir.
- *
- * @param[out] kind  CL_PRECOMPILED_*; CL_PRECOMPILED_NO (with a warning) for a type this build doesn't have.
- * @param[out] dir   Its directory: PrecompiledDatabaseDirectory, or dbdir/precompiled. Free it.
- * @param[out] mode  CL_PRECOMPILED_MODE_*.
+ * @brief Set the engine's precompiled database options from clamd.conf (PrecompiledDatabase*).
  * @return 0, or 1 after logging an error.
  */
-int clamd_conf_precompiled(const struct optstruct *opts, const char *dbdir, uint32_t *kind, char **dir, uint32_t *mode);
+int clamd_conf_precompiled(const struct optstruct *opts, struct cl_engine *engine);
 
 /**
  * @brief Parse a precompiled database type / mode name (no|snapshot|compiled, mmap|read); -1 if unknown.

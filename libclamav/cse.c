@@ -3,7 +3,7 @@
  *  Glue between libclamav and the compiled-image engine (libclamav_rust/src/cse): PrecompiledDatabase compiled.
  *
  *  The database directory is compiled once (cl_precompiled_build(CL_PRECOMPILED_COMPILED): sigtool
- *  --build-precompiled=compiled, or clamd's background build) into <precompiled dir>/compiled.img. An engine
+ *  --build-precompiled=compiled, or a clamd that finds none that fits) into <precompiled dir>/compiled.img. An engine
  *  configured for it (CL_ENGINE_PRECOMPILED, snapshot.c keeps the settings) uses the image in cl_load() if, and only
  *  if, the image's key matches: the format version, this libclamav build (its build id), the load settings (the
  *  same as a snapshot's key) and every database file in the directory (name, size, mtime, a CRC of its head).
@@ -369,6 +369,35 @@ static uint32_t src_flags(const char *path)
 
 /* ------------------------------------------------------------------ loading with an image */
 
+/* the image at ipath, if it's the one of these database files; NULL with the reason in err */
+static struct cse_img *open_image(const char *ipath, int mode, const unsigned char *key, char *const *files, size_t n, char *err, size_t errlen)
+{
+    struct cse_img *img;
+    uint32_t k;
+
+    if (access(ipath, F_OK)) {
+        snprintf(err, errlen, "no compiled image");
+        return NULL;
+    }
+    err[0] = 0;
+    if (!(img = cse_open(ipath, mode, key, err, errlen)))
+        return NULL;
+    for (k = 0; k < n && cse_nsources(img) == n; k++) {
+        uint64_t sz, ns;
+        int64_t mt;
+        uint32_t fl;
+        const char *nm   = cse_source(img, k, &sz, &mt, &fl, &ns);
+        const char *base = strrchr(files[k], '/');
+        if (!nm || strcmp(nm, base ? base + 1 : files[k]))
+            break;
+    }
+    if (k == n)
+        return img;
+    snprintf(err, errlen, "it doesn't match the database files");
+    cse_close(img);
+    return NULL;
+}
+
 int cse_prepare(struct cl_engine *engine, const char *path, unsigned int dboptions)
 {
     struct cse_eng *s;
@@ -377,7 +406,7 @@ int cse_prepare(struct cl_engine *engine, const char *path, unsigned int dboptio
     const char *dir;
     size_t n     = 0, i;
     unsigned char key[32];
-    uint32_t k, mode;
+    uint32_t mode;
 
     if (cli_precompiled_get_num(engine, CL_ENGINE_PRECOMPILED) != CL_PRECOMPILED_COMPILED)
         return 0;
@@ -407,32 +436,11 @@ int cse_prepare(struct cl_engine *engine, const char *path, unsigned int dboptio
         snprintf(ipath, sizeof(ipath), "%s/%s", dir, CSE_IMAGE_NAME);
     else
         snprintf(ipath, sizeof(ipath), "%s/precompiled/%s", path, CSE_IMAGE_NAME);
-    err[0] = 0;
-    if (access(ipath, F_OK)) {
-        cli_warnmsg("Precompiled database: no compiled image %s, loading the databases the normal way\n", ipath);
-        s->img = NULL;
-    } else if (!(s->img = cse_open(ipath, (int)mode, key, err, sizeof(err)))) {
-        cli_warnmsg("Precompiled database: can't use %s (%s), loading the databases the normal way\n", ipath, err);
-    } else if (cse_nsources(s->img) != n) {
-        cli_warnmsg("Precompiled database: %s doesn't match the database files, loading them the normal way\n", ipath);
-        cse_close(s->img);
-        s->img = NULL;
-    } else {
-        for (k = 0; k < n; k++) {
-            uint64_t sz, ns;
-            int64_t mt;
-            uint32_t fl;
-            const char *nm   = cse_source(s->img, k, &sz, &mt, &fl, &ns);
-            const char *base = strrchr(files[k], '/');
-            base             = base ? base + 1 : files[k];
-            if (!nm || strcmp(nm, base)) {
-                cli_warnmsg("Precompiled database: %s doesn't match the database files, loading them the normal way\n", ipath);
-                cse_close(s->img);
-                s->img = NULL;
-                break;
-            }
-        }
-    }
+    s->img = open_image(ipath, (int)mode, key, files, n, err, sizeof(err));
+    if (!s->img && cli_precompiled_build_missing(engine, path, dboptions, ipath, err))
+        s->img = open_image(ipath, (int)mode, key, files, n, err, sizeof(err));
+    if (!s->img)
+        cli_warnmsg("Precompiled database: can't use %s: %s; loading the databases the normal way\n", ipath, err);
     if (!s->img) {
         for (i = 0; i < n; i++)
             free(files[i]);
@@ -1078,9 +1086,12 @@ static cl_error_t run_build(const struct cl_engine *engine, const char *dbdir, c
     }
     (void)fchmod(lockfd, 0644);
     if (flock(lockfd, LOCK_EX | LOCK_NB)) {
-        cli_warnmsg("cl_precompiled_build: another build of %s is running\n", dir);
-        close(lockfd);
-        return CL_ELOCK;
+        cli_infomsg_simple("Precompiled database %s: waiting for another process that is building it\n", dir);
+        if (flock(lockfd, LOCK_EX)) {
+            cli_errmsg("Precompiled database: can't lock %s: %s\n", lockp, strerror(errno));
+            close(lockfd);
+            return CL_ELOCK;
+        }
     }
     remove_leftovers(dir);
 

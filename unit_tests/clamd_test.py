@@ -1026,8 +1026,8 @@ class TC(testcase.TestCase):
     @unittest.skipIf(operating_system != 'linux', 'precompiled databases are Linux only')
     def test_clamd_13_precompiled_autobuild(self):
         '''
-        PrecompiledDatabase snapshot: without one, clamd loads the databases and builds it in the background; the
-        next start loads it. Detection is the same.
+        PrecompiledDatabase snapshot: without one, clamd builds it before it starts, and starts from it.
+        If it can't be built, clamd loads the databases. Detection is the same.
         '''
         self.step_name('clamd builds and then uses the precompiled database')
 
@@ -1045,22 +1045,29 @@ class TC(testcase.TestCase):
             '''.format(log=log))
         snapshot = db / 'precompiled' / 'engine.snapshot'
 
-        self.start_clamd(use_valgrind=False, clamd_config=config)
-        for _ in range(600):
-            if snapshot.exists():
-                break
-            time.sleep(0.1)
-        assert snapshot.exists(), 'clamd did not build the precompiled database'
-        for _ in range(600):
-            if 'Precompiled database built' in log.read_text():
-                break
-            time.sleep(0.1)
-        self.proc.terminate()
-        self.proc.wait(timeout=120)
-        self.proc = None
-
-        self.start_clamd(use_valgrind=False, clamd_config=config)
-        assert 'Loaded the engine from the precompiled database' in log.read_text()
         testfile = TC.path_build / 'unit_tests' / 'input' / 'clamav_hdb_scanfiles' / 'clam.exe'
-        output = self.execute_command('{clamdscan} -c {config} --stream {file}'.format(clamdscan=TC.clamdscan, config=config, file=testfile))
-        self.verify_output(output.out, expected=['Snap.Test.PE.UNOFFICIAL FOUND'])
+        used = 'Loaded the engine from the precompiled database'
+
+        def start_and_scan():
+            if log.exists():
+                log.unlink()
+            self.start_clamd(use_valgrind=False, clamd_config=config)
+            output = self.execute_command('{clamdscan} -c {config} --stream {file}'.format(clamdscan=TC.clamdscan, config=config, file=testfile))
+            self.verify_output(output.out, expected=['Snap.Test.PE.UNOFFICIAL FOUND'])
+            self.proc.terminate()
+            self.proc.wait(timeout=120)
+            self.proc = None
+            return log.read_text()
+
+        # none yet: built first, and used right away
+        assert used in start_and_scan()
+        assert snapshot.exists()
+        # stale (another database file): built again, and used
+        built = snapshot.stat().st_mtime_ns
+        (db / 'more.hdb').write_text('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1:Snap.Test.More\n')
+        assert used in start_and_scan()
+        assert snapshot.stat().st_mtime_ns != built
+        # can't be built (its directory is a file): the databases
+        shutil.rmtree(str(db / 'precompiled'))
+        (db / 'precompiled').write_text('')
+        assert used not in start_and_scan()

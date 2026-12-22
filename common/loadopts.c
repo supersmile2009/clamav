@@ -205,36 +205,25 @@ int precompiled_mode(const char *name)
     return -1;
 }
 
-int clamd_conf_precompiled(const struct optstruct *opts, const char *dbdir, uint32_t *kind, char **dir, uint32_t *mode)
+int clamd_conf_precompiled(const struct optstruct *opts, struct cl_engine *engine)
 {
-    const struct optstruct *opt;
-    int k, m;
+    const struct optstruct *dir = optget(opts, "PrecompiledDatabaseDirectory");
+    int kind = precompiled_kind(optget(opts, "PrecompiledDatabase")->strarg);
+    int mode = precompiled_mode(optget(opts, "PrecompiledDatabaseMode")->strarg);
+    cl_error_t ret;
 
-    *dir  = NULL;
-    *kind = CL_PRECOMPILED_NO;
-    *mode = CL_PRECOMPILED_MODE_MMAP;
-    k     = precompiled_kind(optget(opts, "PrecompiledDatabase")->strarg);
-    m     = precompiled_mode(optget(opts, "PrecompiledDatabaseMode")->strarg);
-    if (k < 0) {
-        logg(LOGG_ERROR, "Unknown PrecompiledDatabase %s (no, snapshot or compiled)\n", optget(opts, "PrecompiledDatabase")->strarg);
+    if (kind < 0 || mode < 0) {
+        logg(LOGG_ERROR, "Unknown PrecompiledDatabase (no, snapshot or compiled) or PrecompiledDatabaseMode (mmap or read)\n");
         return 1;
     }
-    if (m < 0) {
-        logg(LOGG_ERROR, "Unknown PrecompiledDatabaseMode %s (mmap or read)\n", optget(opts, "PrecompiledDatabaseMode")->strarg);
+    if (kind == CL_PRECOMPILED_NO)
+        return 0;
+    if ((ret = cl_engine_set_num(engine, CL_ENGINE_PRECOMPILED, kind)) ||
+        (ret = cl_engine_set_num(engine, CL_ENGINE_PRECOMPILED_MODE, mode)) ||
+        (ret = cl_engine_set_num(engine, CL_ENGINE_PRECOMPILED_BUILD, optget(opts, "PrecompiledDatabaseAutoBuild")->enabled)) ||
+        (dir->enabled && (ret = cl_engine_set_str(engine, CL_ENGINE_PRECOMPILED_DIR, dir->strarg)))) {
+        logg(LOGG_ERROR, "Can't set the precompiled database options: %s\n", cl_strerror(ret));
         return 1;
     }
-    if ((opt = optget(opts, "PrecompiledDatabaseDirectory"))->enabled && opt->strarg) {
-        *dir = strdup(opt->strarg);
-    } else {
-        size_t len = strlen(dbdir) + sizeof("/precompiled");
-        if ((*dir = malloc(len)))
-            snprintf(*dir, len, "%s" PATHSEP "precompiled", dbdir);
-    }
-    if (!*dir) {
-        logg(LOGG_ERROR, "Can't allocate memory for the precompiled database directory\n");
-        return 1;
-    }
-    *kind = (uint32_t)k;
-    *mode = (uint32_t)m;
     return 0;
 }

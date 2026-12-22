@@ -352,6 +352,8 @@ enum cl_engine_field {
     CL_ENGINE_PRECOMPILED_DIR,     /** (char *): where the precompiled database is; default: DIR/precompiled for cl_load(DIR) */
     CL_ENGINE_PRECOMPILED_MODE,    /** uint32_t: CL_PRECOMPILED_MODE_* */
     CL_ENGINE_PRECOMPILED_LOADED,  /** uint32_t, read only: CL_PRECOMPILED_* that cl_load() loaded, CL_PRECOMPILED_NO if it loaded the databases */
+    CL_ENGINE_PRECOMPILED_BUILD,   /** uint32_t: 1: when there's no usable precompiled database, cl_load() first builds it (or waits for
+                                    * another process that is building it) and loads that; only if that fails it loads the databases */
 };
 
 /* CL_ENGINE_PRECOMPILED */
@@ -522,17 +524,15 @@ extern cl_error_t cl_engine_release_idle(struct cl_engine *engine);
  * @brief Build the precompiled database of a database directory: load the databases into a new engine with these
  * settings and load options, as cl_load() and cl_engine_compile() would, and write what CL_ENGINE_PRECOMPILED of
  * that kind loads instead. The file is replaced only once the new one is complete; an engine that uses the old one
- * keeps it.
+ * keeps it. Does nothing if the file is up to date. If another process is building it, waits for that first.
  *
  * @param settings   Engine settings (cl_engine_settings_copy()), NULL for the defaults. They and dboptions must be
  *                   the ones of the engines that will load it: they're part of its key.
  * @param dbdir      The database directory.
  * @param dboptions  The cl_load() options.
- * @param kind       CL_PRECOMPILED_SNAPSHOT or CL_PRECOMPILED_COMPILED (does nothing if the compiled image is up to
- *                   date).
+ * @param kind       CL_PRECOMPILED_SNAPSHOT or CL_PRECOMPILED_COMPILED.
  * @param outdir     Where to write it, NULL for dbdir/precompiled (created if missing).
- * @return CL_SUCCESS; CL_ELOCK if another build of that directory is running; CL_EBUSY if the databases changed
- *         during the build; CL_EFORMAT if they have something a precompiled database can't keep (YARA rules).
+ * @return CL_SUCCESS; CL_EBUSY if the databases changed during the build; CL_EFORMAT if they have something a precompiled database can't keep (YARA rules).
  */
 extern cl_error_t cl_precompiled_build(const struct cl_settings *settings, const char *dbdir, unsigned int dboptions, uint32_t kind, const char *outdir);
 

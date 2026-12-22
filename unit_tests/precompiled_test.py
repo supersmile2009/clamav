@@ -299,16 +299,13 @@ PrecompiledDatabaseAutoBuild yes
             self.proc = None
             self.out.close()
 
-        # no image yet: normal load, then a background build
+        # no image yet: clamd builds it first and starts from it
         start('mmap')
-        for _ in range(1200):
-            if (pc / 'compiled.img').exists():
-                break
-            time.sleep(0.1)
         assert (pc / 'compiled.img').exists(), log.read_text()
         assert 'FOUND' in instream(clam_exe.read_bytes())
         stop()
-        self.verify_output(log.read_text() + logfile.read_text(), expected=['no compiled image', 'built'])
+        self.verify_output(log.read_text() + logfile.read_text(), expected=['no compiled image; building it first', 'built', 'Loaded the engine from the precompiled database'],
+                           unexpected=[FALLBACK])
 
         for mode in ('mmap', 'read'):
             start(mode)

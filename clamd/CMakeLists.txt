@@ -19,8 +19,6 @@ target_sources( clamd
         clamd_others.h
         localserver.c
         localserver.h
-        precompiled.c
-        precompiled.h
         scanner.c
         scanner.h
         server-th.c

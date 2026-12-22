@@ -74,7 +74,6 @@
 #include "clamd_others.h"
 #include "shared.h"
 #include "scanner.h"
-#include "precompiled.h"
 #include "loadopts.h"
 
 #ifdef _WIN32
@@ -498,7 +497,7 @@ int main(int argc, char **argv)
         if ((ret = clamd_conf_load_options(opts, engine, &dboptions, 1)))
             break;
 
-        if ((ret = precompiled_setup(opts, engine, dbdir)))
+        if ((ret = clamd_conf_precompiled(opts, engine)))
             break;
 
         /* set the temporary dir */
@@ -613,7 +612,8 @@ int main(int argc, char **argv)
             break;
         }
 
-        precompiled_after_load(engine, dbdir, dboptions);
+        if (cl_engine_get_num(engine, CL_ENGINE_PRECOMPILED_LOADED, NULL) != CL_PRECOMPILED_NO)
+            logg(LOGG_INFO, "Loaded the engine from the precompiled database\n");
 
         if (tcpsock || num_fd > 0) {
             opt = optget(opts, "TCPAddr");

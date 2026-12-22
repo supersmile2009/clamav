@@ -86,6 +86,7 @@ struct snap_cfg {
     uint32_t kind;   /* CL_PRECOMPILED_* */
     uint32_t mode;   /* CL_PRECOMPILED_MODE_* */
     uint32_t loaded; /* CL_PRECOMPILED_* the engine was loaded from */
+    uint32_t build;  /* build it if it's missing or stale */
     char *dir;
     struct snap_cfg *next;
 };
@@ -133,6 +134,8 @@ cl_error_t cli_precompiled_set_num(struct cl_engine *engine, enum cl_engine_fiel
         c->kind = (uint32_t)num;
     else if (field == CL_ENGINE_PRECOMPILED_MODE)
         c->mode = (uint32_t)num;
+    else if (field == CL_ENGINE_PRECOMPILED_BUILD)
+        c->build = num != 0;
     else
         ret = CL_EARG;
     CFG_UNLOCK();
@@ -152,6 +155,8 @@ long long cli_precompiled_get_num(const struct cl_engine *engine, enum cl_engine
             v = c->mode;
         else if (field == CL_ENGINE_PRECOMPILED_LOADED)
             v = c->loaded;
+        else if (field == CL_ENGINE_PRECOMPILED_BUILD)
+            v = c->build;
     }
     CFG_UNLOCK();
     return v;
@@ -210,6 +215,7 @@ void cli_precompiled_settings_copy(const struct cl_engine *engine, struct cl_set
 
     settings->precompiled      = (uint32_t)cli_precompiled_get_num(engine, CL_ENGINE_PRECOMPILED);
     settings->precompiled_mode = (uint32_t)cli_precompiled_get_num(engine, CL_ENGINE_PRECOMPILED_MODE);
+    settings->precompiled_build = (uint32_t)cli_precompiled_get_num(engine, CL_ENGINE_PRECOMPILED_BUILD);
     dir                        = cli_precompiled_get_str(engine);
     settings->precompiled_dir  = dir ? strdup(dir) : NULL;
 }
@@ -218,10 +224,11 @@ cl_error_t cli_precompiled_settings_apply(struct cl_engine *engine, const struct
 {
     cl_error_t ret;
 
-    if (!settings->precompiled && !settings->precompiled_mode && !settings->precompiled_dir)
+    if (!settings->precompiled && !settings->precompiled_mode && !settings->precompiled_build && !settings->precompiled_dir)
         return CL_SUCCESS;
     if (CL_SUCCESS != (ret = cli_precompiled_set_num(engine, CL_ENGINE_PRECOMPILED, settings->precompiled)) ||
-        CL_SUCCESS != (ret = cli_precompiled_set_num(engine, CL_ENGINE_PRECOMPILED_MODE, settings->precompiled_mode)))
+        CL_SUCCESS != (ret = cli_precompiled_set_num(engine, CL_ENGINE_PRECOMPILED_MODE, settings->precompiled_mode)) ||
+        CL_SUCCESS != (ret = cli_precompiled_set_num(engine, CL_ENGINE_PRECOMPILED_BUILD, settings->precompiled_build)))
         return ret;
     return cli_precompiled_set_str(engine, settings->precompiled_dir);
 }
@@ -234,6 +241,23 @@ void cli_precompiled_set_loaded(const struct cl_engine *engine, uint32_t kind)
     if ((c = cfg_find(engine, kind != 0)))
         c->loaded = kind;
     CFG_UNLOCK();
+}
+
+int cli_precompiled_build_missing(const struct cl_engine *engine, const char *dbdir, unsigned int dboptions, const char *path, const char *why)
+{
+    struct cl_settings *settings;
+    cl_error_t ret;
+
+    if (!cli_precompiled_get_num(engine, CL_ENGINE_PRECOMPILED_BUILD))
+        return 0;
+    if (!(settings = cl_engine_settings_copy(engine)))
+        return 0;
+    cli_infomsg_simple("Precompiled database %s: %s; building it first\n", path, why ? why : "it doesn't exist yet");
+    ret = cl_precompiled_build(settings, dbdir, dboptions, settings->precompiled, settings->precompiled_dir);
+    cl_engine_settings_free(settings);
+    if (ret != CL_SUCCESS)
+        cli_warnmsg("Precompiled database %s: can't build it: %s\n", path, cl_strerror(ret));
+    return ret == CL_SUCCESS;
 }
 
 int cli_snapshot_loaded(const struct cl_engine *engine)
@@ -1284,6 +1308,8 @@ static void remove_stale_temps(const char *dir)
     closedir(dd);
 }
 
+static int snapshot_current(const struct cl_engine *engine, const char *dir, const char *dbdir, unsigned int dboptions);
+
 cl_error_t cl_precompiled_build(const struct cl_settings *settings, const char *dbdir, unsigned int dboptions, uint32_t kind, const char *outdir)
 {
     struct cl_engine *engine = NULL;
@@ -1320,9 +1346,12 @@ cl_error_t cl_precompiled_build(const struct cl_settings *settings, const char *
         return CL_ECREAT;
     }
     if (flock(lockfd, LOCK_EX | LOCK_NB)) {
-        cli_warnmsg("cl_precompiled_build: another build of %s is running\n", dir);
-        close(lockfd);
-        return CL_ELOCK;
+        cli_infomsg_simple("Precompiled database %s: waiting for another process that is building it\n", dir);
+        if (flock(lockfd, LOCK_EX)) {
+            cli_errmsg("cl_precompiled_build: can't lock %s: %s\n", lockpath, strerror(errno));
+            close(lockfd);
+            return CL_ELOCK;
+        }
     }
     remove_stale_temps(dir);
 
@@ -1346,6 +1375,11 @@ cl_error_t cl_precompiled_build(const struct cl_settings *settings, const char *
     if (!engine->pe_sigs_idle)
         engine->pe_sigs_idle = 3600;
 
+    if (snapshot_current(engine, dir, dbdir, dboptions)) {
+        cli_infomsg_simple("Precompiled database: %s is up to date\n", dir);
+        ret = CL_SUCCESS;
+        goto done;
+    }
     if (CL_SUCCESS != (ret = make_key(engine, dbdir, dboptions, &before)))
         goto done;
     rec.engine = engine;
@@ -1980,6 +2014,27 @@ fail:
     return NULL;
 }
 
+/* whether the snapshot in dir is the one a build would write (and undamaged, as far as a load checks) */
+static int snapshot_current(const struct cl_engine *engine, const char *dir, const char *dbdir, unsigned int dboptions)
+{
+    struct snap_header h;
+    struct cli_snapshot *s;
+    char path[PATH_MAX];
+    uint8_t *key = NULL, *meta;
+    const char *why = NULL;
+    int ok;
+
+    if ((size_t)snprintf(path, sizeof(path), "%s" PATHSEP "%s", dir, CLI_SNAPSHOT_FILE) >= sizeof(path) ||
+        !(s = snapshot_open(engine, path, dbdir, dboptions, &h, &key, &why)))
+        return 0;
+    meta = read_meta(s, h.base_off, h.base_len, h.base_crc);
+    ok   = meta != NULL;
+    free(key);
+    free(meta);
+    cli_snapshot_free(s);
+    return ok;
+}
+
 cl_error_t cli_snapshot_load(struct cl_engine *engine, const char *dbdir, unsigned int dboptions, unsigned int *signo, int *fallback)
 {
     struct snap_header h;
@@ -2004,7 +2059,10 @@ cl_error_t cli_snapshot_load(struct cl_engine *engine, const char *dbdir, unsign
     if (CL_SUCCESS != default_dir(dbdir, cli_precompiled_get_str(engine), dir, sizeof(dir)) ||
         (size_t)snprintf(path, sizeof(path), "%s" PATHSEP "%s", dir, CLI_SNAPSHOT_FILE) >= sizeof(path))
         return CL_EARG;
-    if (!(s = snapshot_open(engine, path, dbdir, dboptions, &h, &key, &why))) {
+    if (!(s = snapshot_open(engine, path, dbdir, dboptions, &h, &key, &why)) &&
+        cli_precompiled_build_missing(engine, dbdir, dboptions, path, why))
+        s = snapshot_open(engine, path, dbdir, dboptions, &h, &key, &why);
+    if (!s) {
         if (why)
             cli_warnmsg("Not using the precompiled database %s: %s; loading the databases\n", path, why);
         else
