@@ -296,7 +296,7 @@ cl_error_t cl_precompiled_build(const struct cl_settings *settings, const char *
 #else /* SNAP_SUPPORTED */
 
 #define SNAP_MAGIC "CLSNAP\x1a\x01"
-#define SNAP_FORMAT 1
+#define SNAP_FORMAT 2 /* 2: the signature count includes the PE signatures; no pointers in the matcher structs */
 #define SNAP_HDR 4096
 #define PAGE ((uint64_t)4096)
 
@@ -996,7 +996,16 @@ static void put_bm(struct wctx *w, struct sbuf *m, const struct cli_matcher *roo
             size_t len                 = p->prefix_length + p->length;
             map[k].p                   = p;
             map[k].i                   = k;
-            *o                         = *p;
+            /* field by field into the zeroed block: no pointers or padding bytes of this process reach the file */
+            memcpy(o->offdata, p->offdata, sizeof(o->offdata));
+            o->offset_min    = p->offset_min;
+            o->offset_max    = p->offset_max;
+            o->length        = p->length;
+            o->prefix_length = p->prefix_length;
+            o->cnt           = p->cnt;
+            o->pattern0      = p->pattern0;
+            o->boundary      = p->boundary;
+            o->filesize      = p->filesize;
             memcpy(data, start, len);
             o->prefix  = p->prefix ? (unsigned char *)(uintptr_t)(data - blob + 1) : NULL;
             o->pattern = (unsigned char *)(uintptr_t)(data - blob + p->prefix_length + 1);
@@ -1026,8 +1035,52 @@ static void put_bm(struct wctx *w, struct sbuf *m, const struct cli_matcher *roo
     free(map);
 }
 
+/* A matcher's struct as it is written: its scalars, field by field into a zeroed struct, so that no pointer (they're
+ * set again when it's loaded) and no padding byte of this process reaches the file. get_matcher() reads it back. */
+static void matcher_image(const struct cli_matcher *root, struct cli_matcher *img)
+{
+    int t;
+
+    memset(img, 0, sizeof(*img));
+    img->type          = root->type;
+    img->soff_len      = root->soff_len;
+    img->bm_offmode    = root->bm_offmode;
+    img->bm_patterns   = root->bm_patterns;
+    img->bm_reloff_num = root->bm_reloff_num;
+    img->bm_absoff_num = root->bm_absoff_num;
+    img->hm.full       = root->hm.full;
+    for (t = 0; t < CLI_HASH_AVAIL_TYPES; t++) {
+        img->hm.sets[t].count   = root->hm.sets[t].count;
+        img->hm.sets[t].nsizes  = root->hm.sets[t].nsizes;
+        img->hm.sets[t].compact = root->hm.sets[t].compact;
+        img->hm.sets[t].keylen  = root->hm.sets[t].keylen;
+    }
+    img->ac_partsigs          = root->ac_partsigs;
+    img->ac_patterns          = root->ac_patterns;
+    img->ac_lsigs             = root->ac_lsigs;
+    img->lsigs.ncode          = root->lsigs.ncode;
+    img->ac_lsig_always_cnt   = root->ac_lsig_always_cnt;
+    img->ac_lsig_always_ready = root->ac_lsig_always_ready;
+    img->ac_reloff_num        = root->ac_reloff_num;
+    img->ac_absoff_num        = root->ac_absoff_num;
+    img->ac_mindepth          = root->ac_mindepth;
+    img->ac_maxdepth          = root->ac_maxdepth;
+    img->maxpatlen            = root->maxpatlen;
+    img->ac_only              = root->ac_only;
+    img->pcre_metas           = root->pcre_metas;
+    img->pcre_reloff_num      = root->pcre_reloff_num;
+    img->pcre_absoff_num      = root->pcre_absoff_num;
+    img->bcomp_metas          = root->bcomp_metas;
+    img->linked_bcs           = root->linked_bcs;
+    img->ac.ncustomdata       = root->ac.ncustomdata;
+    img->ac.initialized       = root->ac.initialized;
+    img->ac.built             = root->ac.built;
+    img->ac.own_names         = root->ac.own_names;
+}
+
 static void put_matcher(struct wctx *w, struct sbuf *m, const struct cli_matcher *root)
 {
+    struct cli_matcher img;
     int t;
     if (!root) {
         sb_u8(m, 0);
@@ -1039,7 +1092,8 @@ static void put_matcher(struct wctx *w, struct sbuf *m, const struct cli_matcher
         w->err = 1;
     }
     sb_u8(m, 1);
-    sb_put(m, root, sizeof(*root));
+    matcher_image(root, &img);
+    sb_put(m, &img, sizeof(img));
     put_arena(w, m, &root->ac.bodies);
     put_arena(w, m, &root->ac.entries);
     put_arena(w, m, &root->ac.exts);
@@ -1082,6 +1136,18 @@ static void put_ftypes(struct sbuf *m, const struct cli_ftype *ft)
         sb_blob(m, p->magic, p->length);
         sb_str(m, p->tname);
     }
+}
+
+/* the hash signatures of a hash matcher */
+static unsigned int hm_count(const struct cli_matcher *root)
+{
+    unsigned int n = 0;
+    int t;
+
+    if (root)
+        for (t = 0; t < CLI_HASH_AVAIL_TYPES; t++)
+            n += root->hm.sets[t].count;
+    return n;
 }
 
 /* fsync the directory, so that a rename in it is durable */
@@ -1308,7 +1374,10 @@ cl_error_t cl_precompiled_build(const struct cl_settings *settings, const char *
         ret = CL_EBUSY;
         goto release;
     }
-    ret = write_snapshot(engine, &rec, &before, dir, sigs);
+    /* The signature count of a load with the PE signatures at start. The first load counted every signature but the
+     * PE section and import hashes, whose files it skips (it counts the logical and body signatures it leaves for
+     * the PE load too, and the PE load counts the others it skips): add those hashes. */
+    ret = write_snapshot(engine, &rec, &before, dir, sigs + hm_count(engine->hm_mdb) + hm_count(engine->hm_imp));
     cli_dbgmsg("cl_precompiled_build: loaded in %.2f s, written in %.2f s\n", t1 - t0, now() - t1);
 release:
     cli_pe_sigs_release(engine);
