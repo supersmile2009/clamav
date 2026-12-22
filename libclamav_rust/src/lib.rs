@@ -29,6 +29,8 @@ pub mod codesign;
 pub mod css_image_extract;
 pub mod ctx;
 pub mod cvd;
+/// cbindgen:ignore
+pub mod cse;
 pub mod evidence;
 pub mod ffi_util;
 pub mod fmap;
