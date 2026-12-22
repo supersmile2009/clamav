@@ -1,5 +1,5 @@
 //! Compiled signature images ("PrecompiledDatabase compiled"): the body, logical and hash signatures of the
-//! database directory, compiled once into one file (by sigtool or clamd's background build) and
+//! database directory, compiled once into one file (build/, by sigtool or clamd's background build) and
 //! matched from it directly (engine.rs), mmap'ed or read. What can't be compiled exactly as ClamAV's loader
 //! would load it stays ClamAV's (the residual records, loaded by libclamav itself). libclamav's own pipeline
 //! (typing, unpacking, normalisers, bytecode, PCRE, ...) is unchanged; matcher_run(), cli_exp_eval(), the hash
@@ -12,6 +12,7 @@
 //! puts in one run): every process that loads an image maps those pages of libclamav, so the fewer the better.
 #![allow(clippy::missing_safety_doc)]
 
+mod build;
 mod chklsig;
 mod consts;
 mod engine;
@@ -269,6 +270,64 @@ pub unsafe extern "C" fn cse_scan_end(h: *const Eng) {
 #[no_mangle]
 pub unsafe extern "C" fn cse_release_idle(h: *const Eng, idle: u32) -> c_int {
     guard(0, || engine::release_idle(&*h, idle) as c_int)
+}
+
+/// Build an image from `n` database files (in libclamav's load order) into `out` (written and synced; the
+/// caller renames it into place). `tmpdir` is created and removed. Returns 0, or -1 with a reason in `err`.
+/// cbindgen:ignore
+#[no_mangle]
+pub unsafe extern "C" fn cse_build(
+    paths: *const *const c_char,
+    sizes: *const u64,
+    mtimes: *const i64,
+    flags: *const u32,
+    n: u32,
+    out: *const c_char,
+    tmpdir: *const c_char,
+    key: *const u8,
+    flevel: u32,
+    dboptions: u32,
+    bc: Option<build::BcDescribe>,
+    bc_ctx: *mut c_void,
+    nsigs: *mut u64,
+    err: *mut c_char,
+    errlen: usize,
+) -> c_int {
+    // the builder's I/O errors (e.g. a full disk) end in a panic: report its message
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        let s = |p: *const c_char| -> Result<String, String> { CStr::from_ptr(p).to_str().map(|x| x.to_string()).map_err(|_| "bad path".to_string()) };
+        let mut inputs = Vec::new();
+        for i in 0..n as usize {
+            let path = std::path::PathBuf::from(s(*paths.add(i))?);
+            let name = path.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            inputs.push(build::Input { path, name, size: *sizes.add(i), mtime: *mtimes.add(i), flags: *flags.add(i) });
+        }
+        let o = build::Options {
+            flevel,
+            pua: dboptions & 0x10 != 0,      // CL_DB_PUA
+            phishing: dboptions & 0x2 != 0, // CL_DB_PHISHING
+            tmpdir: std::path::PathBuf::from(s(tmpdir)?),
+            key: *(key as *const [u8; 32]),
+            bc: bc.map(|f| (f, bc_ctx)),
+        };
+        build::build(&inputs, std::path::Path::new(&s(out)?), &o)
+    }))
+    .unwrap_or_else(|e| {
+        let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|x| x.to_string())).unwrap_or_default();
+        Err(format!("build failed: {}", msg))
+    });
+    match r {
+        Ok(sum) => {
+            if !nsigs.is_null() {
+                *nsigs = sum.sigs;
+            }
+            0
+        }
+        Err(e) => {
+            set_err(err, errlen, &e);
+            -1
+        }
+    }
 }
 
 /// The GNU build id of the binary that holds this code (libclamav, or the program it is linked into), up to
