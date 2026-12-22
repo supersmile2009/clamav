@@ -85,6 +85,14 @@ impl CVD {
     pub fn from_file(file_path: &Path) -> Result<Self, Error> {
         let file = File::open(file_path)
             .map_err(|_| Error::Parse(format!("Failed to open file: {:?}", file_path)))?;
+        Self::from_open_file(file, file_path)
+    }
+
+    /// A CVD read from a file that is already open (from its start, whatever the file's offset), named `file_path`:
+    /// the path only gives its database name (and where an external signature would be).
+    pub fn from_open_file(mut file: File, file_path: &Path) -> Result<Self, Error> {
+        file.seek(std::io::SeekFrom::Start(0))
+            .map_err(|_| Error::Parse(format!("Failed to seek in file: {:?}", file_path)))?;
         let mut reader = BufReader::new(&file);
 
         // We need to extract the name from the filename.
@@ -624,6 +632,41 @@ pub unsafe extern "C" fn cvd_open(
     };
 
     match CVD::from_file(&cvd_file_path) {
+        Ok(cvd) => Box::into_raw(Box::<CVD>::new(cvd)) as sys::cvd_t,
+        Err(e) => {
+            ffi_error_null!(
+                err = err,
+                Error::CannotVerify(format!("Failed to parse CVD: {}", e))
+            )
+        }
+    }
+}
+
+/// C interface for reading a CVD from a file descriptor that is already open, as cvd_open() does for a path.
+/// The descriptor is duplicated (the caller keeps its own); `name_str` is the file's path or name, for the database
+/// name. Used to load the on-demand PE signatures from the same files as the rest of the engine, even when the
+/// database directory was updated since. Returns NULL on failure, with err set.
+///
+/// # Safety
+///
+/// No parameters may be NULL.
+#[cfg(any(unix))]
+#[export_name = "cvd_open_fd"]
+pub unsafe extern "C" fn cvd_open_fd(fd: i32, name_str: *const c_char, err: *mut *mut FFIError) -> *mut c_void {
+    use std::os::fd::BorrowedFd;
+
+    let name_str = validate_str_param_null!(name_str);
+    let file = match BorrowedFd::borrow_raw(fd).try_clone_to_owned() {
+        Ok(owned) => File::from(owned),
+        Err(e) => {
+            return ffi_error_null!(
+                err = err,
+                Error::CannotVerify(format!("Can't duplicate the CVD file descriptor: {}", e))
+            );
+        }
+    };
+
+    match CVD::from_open_file(file, Path::new(name_str)) {
         Ok(cvd) => Box::into_raw(Box::<CVD>::new(cvd)) as sys::cvd_t,
         Err(e) => {
             ffi_error_null!(

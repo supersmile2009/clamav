@@ -4696,6 +4696,16 @@ cl_error_t cli_load(const char *filename, struct cl_engine *engine, unsigned int
         return CL_EOPEN;
     }
 
+    /* on-demand PE signatures are loaded later from this very file (lazysigs.h) */
+    if (fs && !dbio && engine->load_scope == CLI_LOAD_NO_PE && fileno(fs) >= 0) {
+        const char *base = strrchr(filename, *PATHSEP);
+        if (cli_lazy_wants_file(base ? base + 1 : filename) &&
+            CL_SUCCESS != (ret = cli_lazy_pin_file(engine, filename, fileno(fs), options, -1))) {
+            fclose(fs);
+            return ret;
+        }
+    }
+
     if ((dbname = strrchr(filename, *PATHSEP)))
         dbname++;
     else
@@ -5216,29 +5226,74 @@ done:
     return ret;
 }
 
-/* On-demand PE signatures (lazysigs.c): load them from a database file or directory loaded before. */
-cl_error_t cli_load_pe_sigs(struct cl_engine *engine, const char *path, unsigned int dboptions, unsigned int *signo)
+#ifndef _WIN32
+/* a plain database file from a descriptor kept open since the first load */
+static cl_error_t load_pinned(struct cl_engine *engine, const char *path, int fd, unsigned int options, unsigned int *signo)
 {
+    struct cli_dbio dbio;
     STATBUF sb;
+    cl_error_t ret;
+    FILE *fs;
+    int dfd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+
+    if (dfd < 0 || FSTAT(dfd, &sb) == -1 || lseek(dfd, 0, SEEK_SET) == -1 || sb.st_size > UINT_MAX || !(fs = fdopen(dfd, "rb"))) {
+        cli_errmsg("cli_load_pe_sigs: can't read %s again\n", path);
+        if (dfd >= 0)
+            close(dfd);
+        return CL_EOPEN;
+    }
+    memset(&dbio, 0, sizeof(dbio));
+    dbio.fs   = fs;
+    dbio.size = (unsigned int)sb.st_size;
+    ret       = cli_load(path, engine, signo, options, &dbio, NULL);
+    fclose(fs);
+    return ret;
+}
+#endif
+
+static int same_file(const STATBUF *a, const STATBUF *b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size && a->st_mtime == b->st_mtime;
+}
+
+/* On-demand PE signatures (lazysigs.c): load them from a database file the first load read (st: its status then).
+ * From its descriptor (fd >= 0): the same file even if a newer one was renamed over it since. Else by path, only if
+ * it is still that file: the PE signatures must come from the databases the rest of the engine came from. */
+cl_error_t cli_load_pe_sigs(struct cl_engine *engine, const char *path, int fd, int cvdtype, const STATBUF *st, unsigned int options, unsigned int *signo)
+{
+    STATBUF now;
     cl_error_t ret;
     void *sign_verifier = NULL;
     FFIError *error     = NULL;
 
-    if (CLAMSTAT(path, &sb) == -1) {
-        cli_errmsg("cli_load_pe_sigs: Can't get status of: %s\n", path);
+#ifndef _WIN32
+    if (fd >= 0) {
+        if (cvdtype >= 0)
+            return cli_cvdload_pinned(engine, signo, options, (cvd_type)cvdtype, path, fd);
+        return load_pinned(engine, path, fd, options, signo);
+    }
+#else
+    UNUSEDPARAM(fd);
+#endif
+    if (CLAMSTAT(path, &now) == -1 || !same_file(&now, st)) {
+        cli_errmsg("cli_load_pe_sigs: %s changed since the databases were loaded: the PE signatures can't be loaded until they're loaded again\n", path);
         return CL_ESTAT;
     }
-    if (NULL != engine->certs_directory && !codesign_verifier_new(engine->certs_directory, &sign_verifier, &error)) {
+    if (cvdtype >= 0 && NULL != engine->certs_directory && !codesign_verifier_new(engine->certs_directory, &sign_verifier, &error)) {
         cli_errmsg("cli_load_pe_sigs: Failed to create a new code-signature verifier: %s\n", ffierror_fmt(error));
         ffierror_free(error);
         return CL_ECVD;
     }
-    if (S_ISDIR(sb.st_mode))
-        ret = cli_loaddbdir(path, engine, signo, dboptions | CL_DB_DIRECTORY, sign_verifier);
+    if (cvdtype >= 0)
+        ret = cli_cvdload(engine, signo, options, (cvd_type)cvdtype, path, sign_verifier, false);
     else
-        ret = cli_load(path, engine, signo, dboptions, NULL, sign_verifier);
+        ret = cli_load(path, engine, signo, options, NULL, sign_verifier);
     if (sign_verifier)
         codesign_verifier_free(sign_verifier);
+    if (CL_SUCCESS == ret && (CLAMSTAT(path, &now) == -1 || !same_file(&now, st))) {
+        cli_errmsg("cli_load_pe_sigs: %s changed while its PE signatures were loaded\n", path);
+        ret = CL_ESTAT;
+    }
     return ret;
 }
 

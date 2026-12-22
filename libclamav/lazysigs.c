@@ -26,6 +26,11 @@
 #include <string.h>
 #include <time.h>
 #include <pthread.h>
+#include <errno.h>
+#include <fcntl.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #ifdef HAVE_MALLOC_TRIM
 #include <malloc.h>
 #endif
@@ -36,9 +41,15 @@
 #include "mpool.h"
 #include "readdb.h"
 
+/* A database file the first load read: the PE signatures are loaded from the same file later. The descriptor keeps
+ * the file loaded even after freshclam replaced it (by renaming a new one over it); without one (no descriptor
+ * left, or no such thing on the platform) the file is loaded by path, only if it is still the same file. */
 struct lazy_source {
     char *path;
     unsigned int options;
+    int fd;      /* read only, close-on-exec; -1 if none */
+    int cvdtype; /* cvd_type of a .cvd/.cld/.cud, -1 for a plain database file */
+    STATBUF st;  /* what it was when loaded */
 };
 
 struct lazy_bc_lsig {
@@ -81,8 +92,28 @@ static struct cli_lazy_sigs *lazy_get(struct cl_engine *engine)
 
 cl_error_t cli_lazy_add_source(struct cl_engine *engine, const char *path, unsigned int dboptions)
 {
+    UNUSEDPARAM(path);
+    UNUSEDPARAM(dboptions);
+    /* the files it reads are remembered one by one (cli_lazy_pin_file()) */
+    return lazy_get(engine) ? CL_SUCCESS : CL_EMEM;
+}
+
+int cli_lazy_wants_file(const char *dbname)
+{
+    /* the plain database files that can have PE signatures (.cvd/.cld/.cud are pinned by cli_cvdload()) */
+    static const char *ext[] = {".ndb", ".ndu", ".sdb", ".ldb", ".ldu", ".mdb", ".msb", ".mdu", ".msu", ".imp", NULL};
+    const char **e;
+
+    for (e = ext; *e; e++)
+        if (cli_strbcasestr(dbname, *e))
+            return 1;
+    return 0;
+}
+
+cl_error_t cli_lazy_pin_file(struct cl_engine *engine, const char *path, int fd, unsigned int options, int cvdtype)
+{
     struct cli_lazy_sigs *lz = lazy_get(engine);
-    struct lazy_source *grow;
+    struct lazy_source *grow, *src;
 
     if (!lz)
         return CL_EMEM;
@@ -90,9 +121,26 @@ cl_error_t cli_lazy_add_source(struct cl_engine *engine, const char *path, unsig
     if (!grow)
         return CL_EMEM;
     lz->sources = grow;
-    if (!(grow[lz->nsources].path = cli_safer_strdup(path)))
+    src         = &grow[lz->nsources];
+    memset(src, 0, sizeof(*src));
+    src->fd = -1;
+    if (!(src->path = cli_safer_strdup(path)))
         return CL_EMEM;
-    grow[lz->nsources].options = dboptions;
+    src->options = options;
+    src->cvdtype = cvdtype;
+#if !defined(_WIN32) && defined(F_DUPFD_CLOEXEC)
+    if (fd >= 0 && (src->fd = fcntl(fd, F_DUPFD_CLOEXEC, 0)) < 0)
+        cli_warnmsg("cli_lazy_pin_file: can't keep %s open (%s): its PE signatures will be loaded only if it doesn't change\n", path, strerror(errno));
+#else
+    UNUSEDPARAM(fd);
+#endif
+    if ((src->fd >= 0 ? FSTAT(src->fd, &src->st) : CLAMSTAT(path, &src->st)) == -1) {
+        cli_errmsg("cli_lazy_pin_file: can't get the status of %s\n", path);
+        if (src->fd >= 0)
+            close(src->fd);
+        free(src->path);
+        return CL_ESTAT;
+    }
     lz->nsources++;
     return CL_SUCCESS;
 }
@@ -175,7 +223,7 @@ static cl_error_t lazy_load(struct cl_engine *engine, struct cli_lazy_sigs *lz)
     engine->load_scope = CLI_LOAD_PE;
 
     for (i = 0; i < lz->nsources; i++) {
-        if (CL_SUCCESS != (ret = cli_load_pe_sigs(engine, lz->sources[i].path, lz->sources[i].options, &sigs)))
+        if (CL_SUCCESS != (ret = cli_load_pe_sigs(engine, lz->sources[i].path, lz->sources[i].fd, lz->sources[i].cvdtype, &lz->sources[i].st, lz->sources[i].options, &sigs)))
             goto done;
     }
     for (i = 0; i < lz->nbc_lsigs; i++) {
@@ -298,8 +346,11 @@ void cli_lazy_free(struct cl_engine *engine)
         return;
     if (lz->loaded)
         lazy_unload(engine, lz);
-    for (i = 0; i < lz->nsources; i++)
+    for (i = 0; i < lz->nsources; i++) {
         free(lz->sources[i].path);
+        if (lz->sources[i].fd >= 0)
+            close(lz->sources[i].fd);
+    }
     free(lz->sources);
     for (i = 0; i < lz->nbc_lsigs; i++)
         free(lz->bc_lsigs[i].lsig);

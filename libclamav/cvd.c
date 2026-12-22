@@ -50,6 +50,7 @@
 #include "str.h"
 #include "cvd.h"
 #include "readdb.h"
+#include "lazysigs.h"
 #include "default.h"
 
 #define TAR_BLOCKSIZE 512
@@ -473,6 +474,16 @@ done:
     return ret;
 }
 
+static cl_error_t cvdload(
+    struct cl_engine *engine,
+    unsigned int *signo,
+    uint32_t options,
+    cvd_type dbtype,
+    const char *filename,
+    void *sign_verifier,
+    bool chkonly,
+    int pinned_fd);
+
 cl_error_t cli_cvdload(
     struct cl_engine *engine,
     unsigned int *signo,
@@ -481,6 +492,27 @@ cl_error_t cli_cvdload(
     const char *filename,
     void *sign_verifier,
     bool chkonly)
+{
+    return cvdload(engine, signo, options, dbtype, filename, sign_verifier, chkonly, -1);
+}
+
+#ifndef _WIN32
+cl_error_t cli_cvdload_pinned(struct cl_engine *engine, unsigned int *signo, uint32_t options, cvd_type dbtype, const char *filename, int fd)
+{
+    return cvdload(engine, signo, options, dbtype, filename, NULL, false, fd);
+}
+#endif
+
+/* pinned_fd >= 0: the file the first load verified, still open (on-demand PE signatures, lazysigs.h) */
+static cl_error_t cvdload(
+    struct cl_engine *engine,
+    unsigned int *signo,
+    uint32_t options,
+    cvd_type dbtype,
+    const char *filename,
+    void *sign_verifier,
+    bool chkonly,
+    int pinned_fd)
 {
     cl_error_t status = CL_ECVD;
     cl_error_t ret;
@@ -502,14 +534,19 @@ cl_error_t cli_cvdload(
     disable_legacy_dsig = (options & CL_DB_FIPS_LIMITS) || (engine->engine_options & ENGINE_OPTIONS_FIPS_LIMITS);
 
     /* Open the cvd and read the header */
-    cvd = cvd_open(filename, &cvd_open_error);
+#ifndef _WIN32
+    if (pinned_fd >= 0)
+        cvd = cvd_open_fd(pinned_fd, filename, &cvd_open_error);
+    else
+#endif
+        cvd = cvd_open(filename, &cvd_open_error);
     if (!cvd) {
         cli_errmsg("cli_cvdload: Can't open CVD file %s: %s\n", filename, ffierror_fmt(cvd_open_error));
         goto done;
     }
 
-    /* For actual .cvd files, verify the digital signature. */
-    if (dbtype == CVD_TYPE_CVD) {
+    /* For actual .cvd files, verify the digital signature (a pinned file was, when it was first loaded). */
+    if (dbtype == CVD_TYPE_CVD && pinned_fd < 0) {
         if (!cvd_verify(
                 cvd,
                 sign_verifier,
@@ -525,7 +562,7 @@ cl_error_t cli_cvdload(
     /* For .cvd files, check if there is a .cld of the same name.
        Reminder, .cld's are patched .cvd's so that would be a duplicate.
        Because it shouldn't happen, we treat it as an error. */
-    if (dbtype == CVD_TYPE_CVD) {
+    if (dbtype == CVD_TYPE_CVD && pinned_fd < 0) {
         /* check for duplicate db */
         dupname = cli_safer_strdup(filename);
         if (!dupname) {
@@ -553,6 +590,19 @@ cl_error_t cli_cvdload(
                 ffierror_free(cvd_open_error);
                 cvd_open_error = NULL;
             }
+        }
+    }
+
+    /* with on-demand PE signatures, they're loaded later from this very file (lazysigs.h) */
+    if (pinned_fd < 0 && !chkonly && engine->load_scope == CLI_LOAD_NO_PE) {
+#ifndef _WIN32
+        ret = cli_lazy_pin_file(engine, filename, cvd_get_file_descriptor(cvd), options, (int)dbtype);
+#else
+        ret = cli_lazy_pin_file(engine, filename, -1, options, (int)dbtype);
+#endif
+        if (ret != CL_SUCCESS) {
+            status = ret;
+            goto done;
         }
     }
 

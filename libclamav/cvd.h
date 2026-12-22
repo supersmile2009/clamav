@@ -74,6 +74,12 @@ cl_error_t cli_cvdload(
     bool chkonly);
 
 /**
+ * @brief Load a CVD, CLD, or CUD again from the descriptor of the file a first load verified and loaded (on-demand PE
+ * signatures, lazysigs.h): neither verified nor checked for a duplicate again, as the file is the same.
+ */
+cl_error_t cli_cvdload_pinned(struct cl_engine *engine, unsigned int *signo, uint32_t options, cvd_type dbtype, const char *filename, int fd);
+
+/**
  * @brief Unpack and verify a CVD, CLD, or CUD signature database archive
  *
  * @param file                  Name of the CVD file

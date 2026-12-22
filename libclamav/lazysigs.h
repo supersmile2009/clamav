@@ -45,9 +45,24 @@ struct cli_names;
 #define CLI_LAZY_ROOT 1
 
 /**
- * @brief Remember a database load, to load its PE signatures from later. Called by cl_load().
+ * @brief A database load starts that leaves the PE signatures for later. Called by cl_load().
  */
 cl_error_t cli_lazy_add_source(struct cl_engine *engine, const char *path, unsigned int dboptions);
+
+/**
+ * @brief Whether a plain database file (by name) can have PE signatures, to pin it.
+ */
+int cli_lazy_wants_file(const char *dbname);
+
+/**
+ * @brief Remember a database file the first load read, to load its PE signatures from the same file later: keeps a
+ * duplicate of fd (the open file), so that a newer file renamed over it (freshclam) doesn't mix databases.
+ *
+ * @param fd       The file as it's being loaded; -1 if there's no descriptor (it's loaded by path later, only if
+ *                 it didn't change).
+ * @param cvdtype  The cvd_type of a .cvd/.cld/.cud, -1 for a plain database file.
+ */
+cl_error_t cli_lazy_pin_file(struct cl_engine *engine, const char *path, int fd, unsigned int options, int cvdtype);
 
 /**
  * @brief Remember a PE logical signature of a bytecode signature: bytecode is loaded once, so its logical

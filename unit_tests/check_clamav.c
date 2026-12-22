@@ -1513,11 +1513,77 @@ START_TEST(test_pe_sigs_load_failure)
 END_TEST
 #endif
 
+#ifdef __linux__
+static int count_fds(void)
+{
+    DIR *dd = opendir("/proc/self/fd");
+    struct dirent *de;
+    int n = 0;
+
+    ck_assert_msg(dd != NULL, "can't list /proc/self/fd");
+    while ((de = readdir(dd)))
+        if (de->d_name[0] != '.')
+            n++;
+    closedir(dd);
+    return n;
+}
+
+/* On-demand PE signatures come from the database files the engine was loaded from, even after newer ones were renamed
+ * over them (as freshclam updates them); the files are kept open until the engine is freed. */
+START_TEST(test_pe_sigs_pinned_files)
+{
+    const char *exe = OBJDIR PATHSEP "input" PATHSEP "clamav_hdb_scanfiles" PATHSEP "clam.exe";
+    struct cl_scan_options options;
+    struct cl_engine *engine;
+    unsigned int sigs = 0;
+    const char *virname = NULL;
+    char path[PATH_MAX], tmp[PATH_MAX];
+    int fds, round;
+    FILE *f;
+
+    ck_assert_msg(cl_init(CL_INIT_DEFAULT) == CL_SUCCESS, "cl_init");
+    pe_test_db(tmpdir, "PE.Pinned.Old:1:*:434c414d657373616765426f7841\n");
+    fds    = count_fds();
+    engine = cl_engine_new();
+    ck_assert_msg(engine != NULL, "cl_engine_new");
+    ck_assert(cl_engine_set_num(engine, CL_ENGINE_PE_SIGS_IDLE, 1) == CL_SUCCESS);
+    ck_assert_msg(cl_load(tmpdir, engine, &sigs, CL_DB_STDOPT) == CL_SUCCESS, "cl_load");
+    ck_assert_msg(cl_engine_compile(engine) == CL_SUCCESS, "cl_engine_compile");
+    ck_assert_msg(count_fds() == fds + 1, "%d files open after the load, expected %d", count_fds(), fds + 1);
+
+    /* a new database renamed over the old one */
+    snprintf(path, sizeof(path), "%s" PATHSEP "pe.ndb", tmpdir);
+    snprintf(tmp, sizeof(tmp), "%s" PATHSEP "pe.ndb.tmp", tmpdir);
+    f = fopen(tmp, "wb");
+    ck_assert(f != NULL);
+    fputs("PE.Pinned.New:1:*:434c414d657373616765426f7841\n", f);
+    fclose(f);
+    ck_assert(!rename(tmp, path));
+
+    for (round = 0; round < 2; round++) {
+        memset(&options, 0, sizeof(options));
+        options.parse = ~0;
+        virname       = NULL;
+        ck_assert_msg(cl_scanfile(exe, &virname, NULL, engine, &options) == CL_VIRUS, "round %d: not detected", round);
+        ck_assert_msg(virname && !strcmp(virname, "PE.Pinned.Old.UNOFFICIAL"), "round %d: found %s, expected the loaded database's signature", round, virname ? virname : "nothing");
+        /* freed after a pause, loaded again from the same file */
+        sleep(2);
+        ck_assert(cl_engine_release_idle(engine) == CL_SUCCESS);
+    }
+    cl_engine_free(engine);
+    ck_assert_msg(count_fds() == fds, "%d files open after the engine was freed, expected %d", count_fds(), fds);
+}
+END_TEST
+#endif
+
 static Suite *test_cl_suite(void)
 {
     Suite *s           = suite_create("cl_suite");
     TCase *tc_cl       = tcase_create("cl_api");
     TCase *tc_cl_scan  = tcase_create("cl_scan_api");
+#ifndef _WIN32
+    TCase *tc_pe = tcase_create("pe_on_demand");
+#endif
     char *user_timeout = NULL;
     int expect         = expected_testfiles;
     suite_add_tcase(s, tc_cl);
@@ -1544,7 +1610,17 @@ static Suite *test_cl_suite(void)
     tcase_add_test(tc_cl, test_action_setup_quarantine_lock_uses_validated_directory_handle);
     tcase_add_test(tc_cl, test_action_source_open_relative_path_stores_absolute_action_path);
     tcase_add_test(tc_cl, test_action_source_open_path_rejects_replaced_symlink);
-    tcase_add_test(tc_cl, test_pe_sigs_load_failure);
+#endif
+
+#ifndef _WIN32
+    /* on-demand PE signatures: their own case, for a longer timeout (the idle unload takes a pause) */
+    suite_add_tcase(s, tc_pe);
+    tcase_add_checked_fixture(tc_pe, cl_setup, cl_teardown);
+    tcase_set_timeout(tc_pe, 60);
+    tcase_add_test(tc_pe, test_pe_sigs_load_failure);
+#ifdef __linux__
+    tcase_add_test(tc_pe, test_pe_sigs_pinned_files);
+#endif
 #endif
 
     suite_add_tcase(s, tc_cl_scan);
