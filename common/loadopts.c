@@ -223,10 +223,6 @@ int clamd_conf_precompiled(const struct optstruct *opts, const char *dbdir, uint
         logg(LOGG_ERROR, "Unknown PrecompiledDatabaseMode %s (mmap or read)\n", optget(opts, "PrecompiledDatabaseMode")->strarg);
         return 1;
     }
-    if (k == CL_PRECOMPILED_COMPILED) {
-        logg(LOGG_WARNING, "PrecompiledDatabase compiled isn't supported by this build; loading the databases\n");
-        k = CL_PRECOMPILED_NO;
-    }
     if ((opt = optget(opts, "PrecompiledDatabaseDirectory"))->enabled && opt->strarg) {
         *dir = strdup(opt->strarg);
     } else {

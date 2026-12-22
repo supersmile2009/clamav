@@ -139,8 +139,8 @@ Create a database file without digital signatures (.cud).
 ClamAV Signing Service address (for virus database maintainers only).
 .TP
 .TP
-\fB\-\-build\-precompiled=snapshot\fR
-Build the precompiled database of the databases in \-\-datadir that clamd loads with PrecompiledDatabase snapshot (or clamscan with \-\-precompiled=snapshot), for instance from freshclam's OnUpdateExecute. It's built with the load options of \-\-config\-file (default: clamd.conf, if it exists; else the defaults, which are clamscan's too), into \-\-precompiled\-dir (default: PrecompiledDatabaseDirectory, else the precompiled directory in the database directory). The file is replaced only once the new one is complete.
+\fB\-\-build\-precompiled=snapshot|compiled\fR
+Build the precompiled database of the databases in \-\-datadir that clamd loads with PrecompiledDatabase snapshot or compiled (or clamscan with \-\-precompiled), for instance from freshclam's OnUpdateExecute. It's built with the load options of \-\-config\-file (default: clamd.conf, if it exists; else the defaults, which are clamscan's too), into \-\-precompiled\-dir (default: PrecompiledDatabaseDirectory, else the precompiled directory in the database directory). The file is replaced only once the new one is complete.
 .TP
 \fB\-\-precompiled\-dir=DIR\fR
 Where \-\-build\-precompiled writes the precompiled database.

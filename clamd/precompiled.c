@@ -48,6 +48,7 @@
 static int autobuild;
 
 struct build_req {
+    uint32_t kind;
     struct cl_settings *settings;
     char *dbdir;
     char *dir;
@@ -118,7 +119,7 @@ static void *build_th(void *arg)
         cl_error_t ret;
 
         logg(LOGG_INFO, "Building the precompiled database in %s in the background\n", req->dir);
-        ret = cl_precompiled_build(req->settings, req->dbdir, req->dboptions, CL_PRECOMPILED_SNAPSHOT, req->dir);
+        ret = cl_precompiled_build(req->settings, req->dbdir, req->dboptions, req->kind, req->dir);
         if (ret == CL_SUCCESS)
             logg(LOGG_INFO, "Precompiled database built in %.0f s; the next start or database reload uses it\n", difftime(time(NULL), start));
         else if (ret == CL_ELOCK)
@@ -145,10 +146,12 @@ void precompiled_after_load(struct cl_engine *engine, const char *dbdir, unsigne
     pthread_t tid;
     int err = 0;
 
-    if (cl_engine_get_num(engine, CL_ENGINE_PRECOMPILED, &err) != CL_PRECOMPILED_SNAPSHOT || err)
+    uint32_t kind = (uint32_t)cl_engine_get_num(engine, CL_ENGINE_PRECOMPILED, &err);
+
+    if ((kind != CL_PRECOMPILED_SNAPSHOT && kind != CL_PRECOMPILED_COMPILED) || err)
         return;
     dir = cl_engine_get_str(engine, CL_ENGINE_PRECOMPILED_DIR, NULL);
-    if (cl_engine_get_num(engine, CL_ENGINE_PRECOMPILED_LOADED, NULL) == CL_PRECOMPILED_SNAPSHOT) {
+    if (cl_engine_get_num(engine, CL_ENGINE_PRECOMPILED_LOADED, NULL) == kind) {
         logg(LOGG_INFO, "Loaded the engine from the precompiled database in %s\n", dir ? dir : "");
         return;
     }
@@ -164,6 +167,7 @@ void precompiled_after_load(struct cl_engine *engine, const char *dbdir, unsigne
         return;
     }
     req->dboptions = dboptions;
+    req->kind      = kind;
 
     pthread_mutex_lock(&build_lock);
     if (building) {

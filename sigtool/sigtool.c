@@ -4050,7 +4050,7 @@ static int build_precompiled(const struct optstruct *opts)
     time_t start;
     STATBUF sb;
 
-    if (kind != CL_PRECOMPILED_SNAPSHOT) {
+    if (kind != CL_PRECOMPILED_SNAPSHOT && kind != CL_PRECOMPILED_COMPILED) {
         mprintf(LOGG_ERROR, "build_precompiled: --build-precompiled=%s isn't supported by this build\n", optget(opts, "build-precompiled")->strarg);
         return -1;
     }
@@ -4190,7 +4190,7 @@ static void help(void)
     mprintf(LOGG_INFO, "    --unsigned                             Create unsigned database file (.cud)\n");
     mprintf(LOGG_INFO, "    --server=ADDR                          ClamAV Signing Service address\n");
     mprintf(LOGG_INFO, "\n");
-    mprintf(LOGG_INFO, "    --build-precompiled=snapshot           Build the precompiled database of the databases in\n");
+    mprintf(LOGG_INFO, "    --build-precompiled=snapshot|compiled  Build the precompiled database of the databases in\n");
     mprintf(LOGG_INFO, "                                           --datadir for clamd (PrecompiledDatabase), with the\n");
     mprintf(LOGG_INFO, "                                           load options of --config-file (default: clamd.conf if\n");
     mprintf(LOGG_INFO, "                                           it exists), e.g. from freshclam's OnUpdateExecute\n");

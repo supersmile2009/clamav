@@ -1591,10 +1591,6 @@ int scanmanager(const struct optstruct *opts)
             ret = 2;
             goto done;
         }
-        if (kind == CL_PRECOMPILED_COMPILED) {
-            logg(LOGG_WARNING, "--precompiled=compiled isn't supported by this build; loading the databases\n");
-            kind = CL_PRECOMPILED_NO;
-        }
         if (kind != CL_PRECOMPILED_NO && (opt = optget(opts, "database"))->active && opt->nextarg) {
             logg(LOGG_WARNING, "--precompiled works with one database directory; loading the databases\n");
             kind = CL_PRECOMPILED_NO;

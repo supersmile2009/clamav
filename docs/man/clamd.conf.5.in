@@ -282,8 +282,8 @@ Load the signatures for Windows executables (PE files, about two thirds of the e
 .br
 Default: 1800 (30 minutes)
 .TP
-\fBPrecompiledDatabase no|snapshot\fR
-Load a precompiled database instead of the signature databases, when one matches them. no: always load the databases. snapshot: a snapshot of the engine compiled from them, written after a normal load (see PrecompiledDatabaseAutoBuild and \fBsigtool \-\-build\-precompiled\fR); starting from it takes a fraction of a second instead of seconds, with the same detection. It is used only if it was built from the same database files, with the same load options, by the same libclamav build; otherwise clamd loads the databases. Precompiled databases are supported on Linux.
+\fBPrecompiledDatabase no|snapshot|compiled\fR
+Load a precompiled database instead of the signature databases, when one matches them. no: always load the databases. snapshot: a snapshot of the engine compiled from them, written after a normal load (see PrecompiledDatabaseAutoBuild and \fBsigtool \-\-build\-precompiled\fR); starting from it takes a fraction of a second instead of seconds, with the same detection. It is used only if it was built from the same database files, with the same load options, by the same libclamav build; otherwise clamd loads the databases. compiled: the signatures compiled into one image that scans match directly (bytecode and the phishing lists are loaded when first needed); the same rules and the same detection. Precompiled databases are supported on Linux.
 .br
 Default: no
 .TP
@@ -293,7 +293,7 @@ Where the precompiled database is.
 Default: the precompiled directory in DatabaseDirectory
 .TP
 \fBPrecompiledDatabaseMode mmap|read\fR
-How the precompiled database's tables are loaded. mmap: mapped from the file; only what scans use is read, and that memory is shared page cache that the system can reclaim. read: read into clamd's own memory at start.
+How the precompiled database's tables are loaded. mmap: mapped from the file; only what scans use is read, and that memory is shared page cache that the system can reclaim. read: read into clamd's own memory at start. The compiled image's hash signature tables are looked up in the file in both modes.
 .br
 Default: mmap
 .TP
