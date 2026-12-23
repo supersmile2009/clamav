@@ -1,0 +1,338 @@
+# Fork-only workflow (see FORK.md). Keeps rel/1.5 on the newest upstream 1.5.x release, builds the images
+# with upstream's build files (Cisco-Talos/clamav-docker, clamav/1.5/alpine and clamav/1.5/debian), tests them
+# and compares detection with the upstream release (fork/difftest), the flavours and the difftest in parallel
+# jobs. Only a build that passes everything is published, and exactly the images that were tested:
+# ghcr.io/<repo> (Alpine) and ghcr.io/<repo>-debian, like upstream's clamav/clamav and clamav/clamav-debian, with
+# upstream's tags (X.Y.Z, X.Y, stable, latest, each also as *_base) plus X.Y.Z-fork.N, and the source gets the
+# git tag clamav-X.Y.Z-fork.N.
+name: Fork image
+
+on:
+  push:
+    branches: [rel/1.5]
+  schedule:
+    - cron: "20 5 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build and publish even if this commit already has a fork tag
+        type: boolean
+        default: false
+
+concurrency:
+  group: fork-image
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  BRANCH: rel/1.5
+  SERIES: "1.5"
+
+jobs:
+  source:
+    name: Update the branch, pick the version
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.source.outputs.skip }}
+      version: ${{ steps.source.outputs.version }}
+      fork_version: ${{ steps.source.outputs.fork_version }}
+      git_tag: ${{ steps.source.outputs.git_tag }}
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      # The deploy key can push the branch and tags; pushes made with it start this workflow again.
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+          ssh-key: ${{ secrets.FORK_DEPLOY_KEY }}
+
+      - name: Move the branch onto the newest upstream release
+        id: source
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --quiet --no-tags https://github.com/Cisco-Talos/clamav.git "+refs/tags/clamav-$SERIES.*:refs/tags/clamav-$SERIES.*"
+          release="^clamav-${SERIES//./\\.}\.[0-9]+$"
+          base=$(git tag --merged HEAD | grep -E "$release" | sort -V | tail -1)
+          latest=$(git tag | grep -E "$release" | sort -V | tail -1)
+
+          if [ "$latest" != "$base" ]; then
+            head=$(git rev-parse HEAD)
+            if ! git rebase --onto "$latest" "$base" "$BRANCH"; then
+              git rebase --abort || true
+              echo "::error title=Fork commits do not apply to $latest::Rebase $BRANCH from $base onto $latest by hand (see FORK.md)."
+              exit 1
+            fi
+            git push --force-with-lease="$BRANCH:$head" origin "$BRANCH"
+            echo "Moved $BRANCH from $base onto $latest; that push starts the build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          prefix="$latest-fork."
+          published=$(git tag --points-at HEAD | grep -F "$prefix" | sort -V | tail -1 || true)
+          if [ -n "$published" ] && [ "$FORCE" != "true" ]; then
+            echo "This commit is already published as $published."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          last=$(git tag -l "$prefix*" | sed -n "s/^.*-fork\.\([0-9][0-9]*\)$/\1/p" | sort -n | tail -1)
+          n=$(( ${last:-0} + 1 ))
+          {
+            echo "version=${latest#clamav-}"
+            echo "fork_version=${latest#clamav-}-fork.$n"
+            echo "git_tag=$prefix$n"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+
+  # Upstream builds its images from Cisco-Talos/clamav-docker: its Jenkinsfile copies a flavour's files into the
+  # source tree and builds there; so does this job, one flavour each, side by side. The images are tested and
+  # handed to the publish job as an artifact; nothing is pushed here.
+  image:
+    name: Build and test the ${{ matrix.flavour }} image
+    needs: source
+    if: needs.source.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      matrix:
+        flavour: [alpine, debian]
+    env:
+      FLAVOUR: ${{ matrix.flavour }}
+      FORK_VERSION: ${{ needs.source.outputs.fork_version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          image=$IMAGE; [ "$FLAVOUR" = alpine ] || image=$IMAGE-$FLAVOUR
+          echo "BUILD_REPO=$image" >> "$GITHUB_ENV"
+          git clone --quiet --depth 1 https://github.com/Cisco-Talos/clamav-docker.git "$RUNNER_TEMP/clamav-docker"
+          echo "clamav-docker at $(git -C "$RUNNER_TEMP/clamav-docker" rev-parse --short HEAD)"
+          ctx="$RUNNER_TEMP/ctx"
+          mkdir -p "$ctx" && git archive HEAD | tar -x -C "$ctx"
+          cp -r "$RUNNER_TEMP/clamav-docker/clamav/$SERIES/$FLAVOUR"/Dockerfile* "$RUNNER_TEMP/clamav-docker/clamav/$SERIES/$FLAVOUR/scripts" "$ctx/"
+          if [ "$FLAVOUR" = alpine ]; then
+            # Alpine's busybox now ships a klogd user with uid 100, the uid upstream gives clamav, so their
+            # adduser fails. Drop the (unused) klogd user first, so clamav keeps uid 100 and existing volumes
+            # stay readable. Applied only while upstream's line is unchanged.
+              sed -i 's|^    addgroup -S "clamav" \&\& \\$|    { ! getent passwd klogd >/dev/null \|\| deluser klogd; } \&\& { ! getent group klogd >/dev/null \|\| delgroup klogd; } \&\& \\\n&|' "$ctx/Dockerfile"
+            grep -n -A1 'klogd' "$ctx/Dockerfile" || true
+          fi
+          # the source label links each package to this repository (and its visibility)
+          label="org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+          docker build --pull --label "$label" -t "$image:${FORK_VERSION}_base" "$ctx"
+          docker build -f "$ctx/Dockerfile.add-db" --label "$label" --build-arg BASE_IMAGE="$image:${FORK_VERSION}_base" -t "$image:$FORK_VERSION" "$ctx"
+
+      - name: Test the image
+        run: |
+          set -euo pipefail
+          BUILD_IMAGE=$BUILD_REPO:$FORK_VERSION
+          anon_mb() { docker exec smoke awk '/^anon /{print int($2 / 1048576)}' /sys/fs/cgroup/memory.stat; }
+          fail() { echo "::error::$1"; docker logs smoke 2>&1 | tail -30; exit 1; }
+
+          docker run --rm --entrypoint sh "$BUILD_IMAGE" -c 'ls -l /var/lib/clamav; ls /var/lib/clamav | grep -q "^main\.c[vl]d$"' \
+            || { echo "::error::The image has no signature databases (freshclam failed while building it)."; exit 1; }
+
+          # PE signatures load on demand and are dropped after 10 s without a scan
+          docker run -d --name smoke -e CLAMAV_NO_FRESHCLAMD=true -e CLAMD_CONF_PESignaturesIdleTimeout=10 "$BUILD_IMAGE" >/dev/null
+          status=starting
+          for _ in $(seq 120); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' smoke)
+            [ "$status" = healthy ] && break
+            [ "$(docker inspect -f '{{.State.Running}}' smoke)" = true ] || break
+            docker exec smoke clamdcheck.sh >/dev/null 2>&1 && { status=healthy; break; }
+            sleep 5
+          done
+          [ "$status" = healthy ] || fail "clamd did not come up (status: $status)."
+          idle=$(anon_mb); echo "after loading: ${idle} MB"
+          [ "$idle" -lt 200 ] || fail "clamd uses ${idle} MB after loading the databases (expected well under 200 MB)."
+
+          printf '%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' > eicar.txt
+          out=$(docker exec -i smoke clamdscan --no-summary - < eicar.txt || true); echo "$out"
+          echo "$out" | grep -q "Eicar.* FOUND" || fail "EICAR was not detected."
+
+          python3 unit_tests/input/xor_testfile.py --in_file unit_tests/input/clamav_hdb_scanfiles/clam.exe.xor --out_file clam.exe >/dev/null
+          out=$(docker exec -i smoke clamdscan --no-summary - < clam.exe || true); echo "$out"
+          echo "$out" | grep -q "Clamav.Test.File-6 FOUND" || fail "The ClamAV test executable was not detected."
+          loaded=$(anon_mb); echo "with PE signatures: ${loaded} MB"
+          [ "$loaded" -gt $(( idle + 50 )) ] || fail "Scanning an executable did not load the PE signatures."
+
+          for _ in $(seq 24); do
+            sleep 5
+            now=$(anon_mb)
+            [ "$now" -lt $(( idle + 50 )) ] && break
+          done
+          echo "after 10 s without scans: ${now} MB"
+          [ "$now" -lt $(( idle + 50 )) ] || fail "The PE signatures were not freed after the idle timeout."
+          docker logs smoke 2>&1 | tail -10
+          docker rm -f smoke >/dev/null
+
+      # The precompiled databases as production uses them: clamd builds a missing compiled image and starts from
+      # it; sigtool builds a snapshot that clamd then starts from. Both must detect,
+      # and starting from them must stay fast and small (generous limits: they catch big regressions, not noise).
+      - name: Test the precompiled databases
+        run: |
+          set -euo pipefail
+          BUILD_IMAGE=$BUILD_REPO:$FORK_VERSION
+          fail() { echo "::error::$1"; docker exec pc cat /var/log/clamav/clamd.log 2>/dev/null | tail -30 || true; docker logs pc 2>&1 | tail -20; exit 1; }
+          clamd_log() { docker exec pc cat /var/log/clamav/clamd.log 2>/dev/null || true; }
+          anon_mb() { docker exec pc awk '/^anon /{print int($2 / 1048576)}' /sys/fs/cgroup/memory.stat; }
+          wait_clamd() {  # wait_clamd TIMEOUT_S: until clamd answers PING
+            local end=$((SECONDS + $1))
+            while [ $SECONDS -lt $end ]; do
+              [ "$(echo PING | docker exec -i pc nc -w 1 127.0.0.1 3310 2>/dev/null)" = PONG ] && return 0
+              [ "$(docker inspect -f '{{.State.Running}}' pc)" = true ] || return 1
+              sleep 0.1
+            done
+            return 1
+          }
+          verdict() {  # verdict FILE NAME LABEL: prints the seconds the verdict took
+            local t0 out
+            t0=$(date +%s.%N)
+            out=$(docker exec -i pc clamdscan --no-summary - < "$1" || true)
+            echo "$out" | grep -q "$2 FOUND" || fail "$3: $1 was not detected as $2 ($out)."
+            python3 -c "import sys; print(round(float(sys.argv[1]) - float(sys.argv[2]), 3))" "$(date +%s.%N)" "$t0"
+          }
+          printf '%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' > eicar.txt
+          python3 unit_tests/input/xor_testfile.py --in_file unit_tests/input/clamav_hdb_scanfiles/clam.exe.xor --out_file clam.exe >/dev/null
+
+          # compiled, mmap: built by clamd itself before it starts, then a start with the image in place
+          docker run -d --name pc -e CLAMAV_NO_FRESHCLAMD=true -e CLAMD_CONF_PrecompiledDatabase=compiled "$BUILD_IMAGE" >/dev/null
+          wait_clamd 600 || fail "compiled: clamd did not come up."
+          clamd_log | grep -q "Loaded the engine from the precompiled database" || fail "compiled: clamd did not build the image and start from it."
+          docker stop pc >/dev/null
+          start=$(date +%s.%N); docker start pc >/dev/null
+          wait_clamd 60 || fail "compiled: clamd did not come up from the image."
+          answered=$(python3 -c "import sys; print(round(float(sys.argv[1]) - float(sys.argv[2]), 3))" "$(date +%s.%N)" "$start")
+          [ "$(clamd_log | grep -c "Loaded the engine from the precompiled database")" = 2 ] || fail "compiled: clamd did not start from the image."
+          mem=$(anon_mb)
+          exe=$(verdict clam.exe Clamav.Test.File-6 compiled)
+          verdict eicar.txt "Eicar.*" compiled >/dev/null
+          echo "compiled: container start to answering ${answered} s, ${mem} MB after start, first executable verdict ${exe} s"
+          python3 -c "import sys; sys.exit(float(sys.argv[1]) >= 5)" "$answered" || fail "compiled: clamd took ${answered} s to answer from the image (limit 5 s)."
+          [ "$mem" -le 40 ] || fail "compiled: clamd uses ${mem} MB after starting from the image (limit 40 MB)."
+          python3 -c "import sys; sys.exit(float(sys.argv[1]) >= 5)" "$exe" || fail "compiled: the first executable took ${exe} s (limit 5 s)."
+          docker rm -f pc >/dev/null
+
+          # snapshot, read: built by sigtool beforehand, as freshclam's OnUpdateExecute would
+          docker run -d --name pc -e CLAMAV_NO_FRESHCLAMD=true -e CLAMD_CONF_PrecompiledDatabase=snapshot \
+            -e CLAMD_CONF_PrecompiledDatabaseAutoBuild=no -e CLAMD_CONF_PrecompiledDatabaseMode=read \
+            --entrypoint sh "$BUILD_IMAGE" -c 'sigtool --build-precompiled=snapshot --datadir=/var/lib/clamav && exec /init' >/dev/null
+          wait_clamd 600 || fail "snapshot: clamd did not come up."
+          clamd_log | grep -q "Loaded the engine from the precompiled database" || fail "snapshot: clamd did not start from the sigtool-built snapshot."
+          mem=$(anon_mb)
+          exe=$(verdict clam.exe Clamav.Test.File-6 snapshot)
+          verdict eicar.txt "Eicar.*" snapshot >/dev/null
+          echo "snapshot: ${mem} MB after start, first executable verdict ${exe} s"
+          [ "$mem" -le 100 ] || fail "snapshot: clamd uses ${mem} MB after starting from the snapshot (limit 100 MB)."
+          python3 -c "import sys; sys.exit(float(sys.argv[1]) >= 5)" "$exe" || fail "snapshot: the first executable took ${exe} s (limit 5 s)."
+          docker rm -f pc >/dev/null
+
+      - name: Hand the tested images to the publish job
+        run: |
+          set -euo pipefail
+          docker save "$BUILD_REPO:${FORK_VERSION}_base" "$BUILD_REPO:$FORK_VERSION" | zstd -T0 -3 -q -o "$RUNNER_TEMP/images-$FLAVOUR.tar.zst"
+          ls -la "$RUNNER_TEMP/images-$FLAVOUR.tar.zst"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: images-${{ matrix.flavour }}
+          path: ${{ runner.temp }}/images-${{ matrix.flavour }}.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+  # Detection must not change: the upstream release this branch is on and this commit scan the same corpus,
+  # --allmatch, and must report exactly the same, also from both precompiled kinds (fork/difftest). The
+  # upstream release's build, its results, the databases and the corpus are cached per upstream release.
+  difftest:
+    name: Compare detection with the upstream release
+    needs: source
+    if: needs.source.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Fetch the upstream release tag
+        run: git fetch --quiet --no-tags https://github.com/Cisco-Talos/clamav.git "+refs/tags/clamav-$SERIES.*:refs/tags/clamav-$SERIES.*"
+
+      - name: Restore the cached upstream build, databases and corpus
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/difftest/inst/base
+            ${{ runner.temp }}/difftest/inst/base.commit
+            ${{ runner.temp }}/difftest/db
+            ${{ runner.temp }}/difftest/corpus
+            ${{ runner.temp }}/difftest/testdb
+            ${{ runner.temp }}/difftest/cache
+            ${{ runner.temp }}/difftest/cargo
+          key: difftest-clamav-${{ needs.source.outputs.version }}-${{ hashFiles('fork/difftest/gencorpus.py', 'fork/difftest/Dockerfile') }}-${{ github.run_id }}
+          restore-keys: |
+            difftest-clamav-${{ needs.source.outputs.version }}-${{ hashFiles('fork/difftest/gencorpus.py', 'fork/difftest/Dockerfile') }}-
+
+      - name: Run the difftest
+        env:
+          DIFFTEST_WORK: ${{ runner.temp }}/difftest
+        run: fork/difftest/difftest.sh
+
+  publish:
+    name: Publish the images and tag the source
+    needs: [source, image, difftest]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 0
+          ssh-key: ${{ secrets.FORK_DEPLOY_KEY }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: images-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ github.token }}
+
+      - name: Publish the images and tag the source
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+          FORK_VERSION: ${{ needs.source.outputs.fork_version }}
+          GIT_TAG: ${{ needs.source.outputs.git_tag }}
+        run: |
+          set -euo pipefail
+          for f in "$RUNNER_TEMP"/images/images-*.tar.zst; do zstd -dc "$f" | docker load; done
+          for image in "$IMAGE" "$IMAGE-debian"; do
+            for tag in "$VERSION" "$SERIES" stable latest; do
+              docker tag "$image:${FORK_VERSION}_base" "$image:${tag}_base"
+              docker tag "$image:$FORK_VERSION" "$image:$tag"
+            done
+            docker push --all-tags "$image"
+          done
+          git tag "$GIT_TAG" HEAD
+          git push origin "refs/tags/$GIT_TAG"
