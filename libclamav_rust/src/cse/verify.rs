@@ -427,6 +427,31 @@ impl<'a, 'b> Fm<'a, 'b> {
     }
 }
 
+/// A simple body (no prefix, specials, boundaries or anchored characters) at buffer offset bp, checked in one go,
+/// key included: Some(match). None: it isn't a simple body. Short runs like 00 00 match so often in program code
+/// that the general way (BodyView, findmatch) took most of the scan.
+#[inline(always)]
+pub fn simple_match(bodies: &[u8], off: usize, buf: &[u8], bp: usize) -> Option<Option<(u32, u32)>> {
+    let d = &bodies[off..];
+    let h0 = r16(d, 0);
+    if h0 & 0x8000 == 0 {
+        return None;
+    }
+    let n = (h0 & 0x7fff) as usize;
+    let b = match buf.get(bp..bp + n) {
+        Some(b) => b,
+        None => return Some(None),
+    };
+    let ok = if d[3] == 0 {
+        let u = &d[4..4 + n];
+        // most are a few bytes: no memcmp call for them
+        if n <= 8 { u.iter().zip(b).all(|(x, y)| x == y) } else { u == b }
+    } else {
+        d[4..4 + 2 * n].chunks_exact(2).zip(b).all(|(u, &c)| match_char2(u16::from_le_bytes([u[0], u[1]]), c))
+    };
+    Some(if ok { Some((bp as u32, (bp + n) as u32)) } else { None })
+}
+
 /// ac_findmatch: (start, end) buffer offsets
 #[inline]
 pub fn findmatch(buf: &[u8], offset: u32, fileoffset: u32, p: &BodyView) -> Option<(u32, u32)> {

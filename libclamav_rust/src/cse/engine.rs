@@ -610,6 +610,8 @@ struct RootState {
     /// lsig id -> index+1 into `states` (sized to the root's lsig count at the first hit)
     lsig: HashMap<u32, Box<LsigState>, FxB>,
     offm: HashMap<u32, Vec<u32>, FxB>,
+    /// the highest part number whose previous part has matched in some signature
+    reach: u32,
 }
 
 #[derive(Default)]
@@ -640,6 +642,82 @@ struct Cand {
     start: u32,
     end: u32,
     state: u8, // 0 not verified yet, 1 matched, 2 no match / skipped
+    part: u8,  // later parts only: the lowest part number (up to 255) of the group; 0: always processed
+}
+
+/// Which matches of a window can count at all, asked before a pattern is compared, as ClamAV does: 00 00 or
+/// FF FF is part of some signatures, but only at a fixed offset or after 56 other parts, and program code has
+/// it at a large part of its positions.
+struct Usable {
+    /// parts of multi-part signatures this window has candidates for
+    seen: [bool; 256],
+    /// a group too large to look through: drop nothing
+    all: bool,
+    /// groups already judged for the whole window, by a hash of the group
+    memo: [(u32, i16); 256],
+}
+/// `whole_window`: no match in this window can count / it depends on the position
+const DROP: i16 = -1;
+const DEPENDS: i16 = 256;
+impl Usable {
+    fn new() -> Self {
+        Usable { seen: [false; 256], all: false, memo: [(u32::MAX, 0); 256] }
+    }
+    /// What matches of this group that start in lo..=hi (file offsets) are good for: None if the offsets of all its
+    /// signatures rule them out, else the lowest part number if only later parts of multi-part signatures are
+    /// left, or 0. And whether a signature with an offset is left. process_one checks each signature again.
+    fn judge(&mut self, r: &RootView, gref: u32, lo: u32, hi: u32, body_len1: u32, ti: &Ti) -> (Option<u8>, bool) {
+        let single = gref & 0x8000_0000 != 0;
+        let gp = if single { 0 } else { gref as usize * 4 };
+        let gn = if single { 1 } else { r32(r.glist, gp) as usize };
+        if gn > 16 {
+            self.all = true;
+            return (Some(0), false);
+        }
+        let (mut min, mut offsets) = (None, false);
+        for gi in 0..gn {
+            let e = entry(r, if single { gref & 0x7fff_ffff } else { r32(r.glist, gp + 4 + gi * 4) });
+            let part = if e.sigid == 0 { 0 } else { e.partno.min(255) as u8 };
+            if part < 2 && e.off != 0 {
+                let (kind, mn, mx) = reloff(r, e.off, ti, body_len1);
+                if (kind != OFF_ABSOLUTE && mn == OFF_NONE) || mx < lo || mn > hi {
+                    continue;
+                }
+                offsets = true;
+            }
+            self.seen[part as usize] = true;
+            let part = if part < 2 { 0 } else { part };
+            min = Some(min.map_or(part, |m: u8| m.min(part)));
+        }
+        (min, offsets)
+    }
+    /// `judge` for any match in the window (n bytes at woff), once per window: DROP, DEPENDS or the part
+    #[inline(always)]
+    fn whole_window(&mut self, r: &RootView, gref: u32, body: usize, woff: u32, n: usize, ti: &Ti) -> i16 {
+        let slot = (gref.wrapping_mul(GOLD) >> 24) as usize;
+        if self.memo[slot].0 != gref {
+            self.memo[slot] = (gref, self.judge_window(r, gref, body, woff, n, ti));
+        }
+        self.memo[slot].1
+    }
+    #[inline(never)]
+    fn judge_window(&mut self, r: &RootView, gref: u32, body: usize, woff: u32, n: usize, ti: &Ti) -> i16 {
+        let p = BodyView::new(r.bodies, body);
+        match self.judge(r, gref, woff.saturating_sub(p.prefix_length[2]), woff.saturating_add(n as u32), p.length[1], ti) {
+            (None, _) => DROP,
+            (_, true) => DEPENDS,
+            (Some(part), false) => part as i16,
+        }
+    }
+    /// The highest part that can count in this window: a part needs the one before it, matched in this window or
+    /// before (`reach`). ClamAV's min_partno.
+    fn reachable(&self, reach: u32) -> u8 {
+        let mut n = reach.max(2) as usize; // the first part may match in this window
+        while n < 255 && self.seen[n] {
+            n += 1;
+        }
+        n.min(255) as u8
+    }
 }
 
 struct Ent {
@@ -694,7 +772,7 @@ fn key_ok(buf: &[u8], bp: usize, p: &BodyView) -> bool {
 }
 
 #[inline(never)]
-fn probe(img: usize, r: &RootView, a: &Anchors, h: u32, key: u32, j: usize, buf: &[u8], woff: u32, out: &mut Vec<Cand>) {
+fn probe(img: usize, r: &RootView, a: &Anchors, h: u32, key: u32, j: usize, buf: &[u8], woff: u32, ti: &Ti, us: &mut Usable, out: &mut Vec<Cand>) {
     let n = buf.len();
     let di = (h >> (32 - a.dirbits)) as usize;
     let lo = r32(a.dir, di * 4) as usize;
@@ -722,39 +800,51 @@ fn probe(img: usize, r: &RootView, a: &Anchors, h: u32, key: u32, j: usize, buf:
             }
         }
         let gref = r32(a.recs, ro + 4);
-
         let e0i = if gref & 0x8000_0000 != 0 { gref & 0x7fff_ffff } else { r32(r.glist, gref as usize * 4 + 4) };
-        let e0 = entry(r, e0i);
-        let p = BodyView::new(r.bodies, e0.body as usize);
+        let body = r32(r.entries, e0i as usize * 12) as usize;
+        let whole = us.whole_window(r, gref, body, woff, n, ti);
+        if whole == DROP {
+            continue;
+        }
+        if let Some(m) = simple_match(r.bodies, body, buf, bp) {
+            if let Some((start, end)) = m {
+                let at = woff + start;
+                let part = match if whole == DEPENDS { us.judge(r, gref, at, at, end - start, ti).0 } else { Some(whole as u8) } {
+                    Some(part) => part,
+                    None => continue,
+                };
+                // verified; whether it's a dormant later part is checked when it's processed
+                let depth = r.bodies[body + 2] as u32;
+                out.push(Cand { keyend: (bp as u32) + depth - 1, img: img as u16, gpos: gref, bp: bp as u32, start, end, state: 1, part });
+            }
+            continue;
+        }
+        let p = BodyView::new(r.bodies, body);
         if bp + p.depth as usize > n || !key_ok(buf, bp, &p) {
             continue;
         }
+        let at = woff + bp as u32;
+        let (lo, hi) = (at.saturating_sub(p.prefix_length[2]), at.saturating_sub(p.prefix_length[1]));
+        let part = match if whole == DEPENDS { us.judge(r, gref, lo, hi, p.length[1], ti).0 } else { Some(whole as u8) } {
+            Some(part) => part,
+            None => continue,
+        };
         // later parts of multi-part signatures are verified when processed (they may be dormant then);
         // everything else right away, so only matches get sorted and processed
-        let deferred = DEFER.with(|d| *d) && if gref & 0x8000_0000 != 0 {
-            e0.sigid != 0 && e0.partno >= 2
-        } else {
-            let gp = gref as usize * 4;
-            let gn = r32(r.glist, gp) as usize;
-            gn <= 16 && (0..gn).all(|gi| {
-                let e = entry(r, r32(r.glist, gp + 4 + gi * 4));
-                e.sigid != 0 && e.partno >= 2
-            })
-        };
-        if deferred {
-            out.push(Cand { keyend: (bp as u32) + p.depth - 1, img: img as u16, gpos: gref, bp: bp as u32, start: 0, end: 0, state: 0 });
+        if part != 0 && DEFER.with(|d| *d) {
+            out.push(Cand { keyend: (bp as u32) + p.depth - 1, img: img as u16, gpos: gref, bp: bp as u32, start: 0, end: 0, state: 0, part });
         } else {
             stat(12, 1);
             if let Some((s, en)) = findmatch(buf, bp as u32, woff + bp as u32, &p) {
                 stat(11, 1);
-                out.push(Cand { keyend: (bp as u32) + p.depth - 1, img: img as u16, gpos: gref, bp: bp as u32, start: s, end: en, state: 1 });
+                out.push(Cand { keyend: (bp as u32) + p.depth - 1, img: img as u16, gpos: gref, bp: bp as u32, start: s, end: en, state: 1, part });
             }
         }
     }
 }
 
 static BMINFO: OnceLock<String> = OnceLock::new();
-fn window_cands(img: usize, r: &RootView, buf: &[u8], woff: u32, out: &mut Vec<Cand>) {
+fn window_cands(img: usize, r: &RootView, buf: &[u8], woff: u32, ti: &Ti, us: &mut Usable, out: &mut Vec<Cand>) {
     let n = buf.len();
     if STATS.with(|s| *s) && r.target == 0 {
         BMINFO.get_or_init(|| format!("root0 n {}/{}/{} bmbits {}/{}/{} dirbits {}/{}/{}", r.a[0].n, r.a[1].n, r.a[2].n, r.a[0].bmbits, r.a[1].bmbits, r.a[2].bmbits, r.a[0].dirbits, r.a[1].dirbits, r.a[2].dirbits));
@@ -784,15 +874,15 @@ fn window_cands(img: usize, r: &RootView, buf: &[u8], woff: u32, out: &mut Vec<C
         if (b4 | b3 | b2) & 1 != 0 {
             if b4 & 1 != 0 {
                 stat(15, 1);
-                probe(img, r, a4, h4, k, j, buf, woff, out);
+                probe(img, r, a4, h4, k, j, buf, woff, ti, us, out);
             }
             if b3 & 1 != 0 {
                 stat(14, 1);
-                probe(img, r, a3, h3, k & 0xff_ffff, j, buf, woff, out);
+                probe(img, r, a3, h3, k & 0xff_ffff, j, buf, woff, ti, us, out);
             }
             if b2 & 1 != 0 {
                 stat(13, 1);
-                probe(img, r, a2, k2 << 16, k2, j, buf, woff, out);
+                probe(img, r, a2, k2 << 16, k2, j, buf, woff, ti, us, out);
             }
         }
     }
@@ -807,14 +897,14 @@ fn window_cands(img: usize, r: &RootView, buf: &[u8], woff: u32, out: &mut Vec<C
             let h = key.wrapping_mul(GOLD);
             if test(a3.bm, (h >> s3) as usize) {
                 stat(14, 1);
-                probe(img, r, a3, h, key, j, buf, woff, out);
+                probe(img, r, a3, h, key, j, buf, woff, ti, us, out);
             }
         }
         if on2 && j + 2 <= n {
             let key = k & 0xffff;
             if test(a2.bm, key as usize) {
                 stat(13, 1);
-                probe(img, r, a2, key << 16, key, j, buf, woff, out);
+                probe(img, r, a2, key << 16, key, j, buf, woff, ti, us, out);
             }
         }
     }
@@ -990,19 +1080,20 @@ fn process_one(cx: &Ctx, r: &RootView, st: &mut RootState, c: &Cand, ent: u32, w
     if e.sigid != 0 {
         let parts_u = e.parts as usize;
         let row = TRACKLEN + 2;
-        if e.partno != 1 {
-            match st.offm.get(&e.sigid) {
-                Some(m) if m[(e.partno as usize - 2) * row] != 0 => {}
+        let m = if e.partno != 1 {
+            match st.offm.get_mut(&e.sigid) {
+                Some(m) if m[(e.partno as usize - 2) * row] != 0 => m,
                 _ => return 0,
             }
-        }
-        let m = st.offm.entry(e.sigid).or_insert_with(|| {
-            let mut v = vec![u32::MAX; parts_u * row];
-            for j in 0..parts_u {
-                v[j * row] = 0;
-            }
-            v
-        });
+        } else {
+            st.offm.entry(e.sigid).or_insert_with(|| {
+                let mut v = vec![u32::MAX; parts_u * row];
+                for j in 0..parts_u {
+                    v[j * row] = 0;
+                }
+                v
+            })
+        };
         let mut found = 0usize;
         if e.partno != 1 {
             let prev = (e.partno as usize - 2) * row;
@@ -1038,6 +1129,7 @@ fn process_one(cx: &Ctx, r: &RootView, st: &mut RootState, c: &Cand, ent: u32, w
             m[cur] += 1;
             let idx = m[cur] as usize;
             m[cur + idx] = woff + c.end;
+            st.reach = st.reach.max(e.partno as u32 + 1);
             if e.partno == 1 {
                 m[(parts_u - 1) * row + idx] = realoff;
             }
@@ -1105,12 +1197,19 @@ fn scan_window_(eng: &Eng, key: usize, t: usize, buf: &[u8], woff: u32, ti: &Ti,
         with_state(key, eng.imgs.len(), |st| {
             for (i, r) in rvs.iter().enumerate() {
                 if let Some(r) = r {
+                    let first = cands.len();
+                    let mut us = Usable::new();
                     if STATS.with(|s| *s) {
                         let t0 = std::time::Instant::now();
-                        window_cands(i, r, buf, woff, &mut cands);
+                        window_cands(i, r, buf, woff, ti, &mut us, &mut cands);
                         stat(16 + (r.target as usize).min(15), t0.elapsed().as_nanos() as u64);
                     } else {
-                        window_cands(i, r, buf, woff, &mut cands);
+                        window_cands(i, r, buf, woff, ti, &mut us, &mut cands);
+                    }
+                    let last = us.reachable(st.per[i].reach);
+                    if !us.all && last < 255 && cands[first..].iter().any(|c| c.part > last) {
+                        let tail = cands.split_off(first);
+                        cands.extend(tail.into_iter().filter(|c| c.part <= last));
                     }
                 }
             }

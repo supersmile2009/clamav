@@ -7,34 +7,6 @@ pub const HP_FP: u32 = 1;
 pub const HP_PESECT: u32 = 2;
 pub const HP_IMP: u32 = 3;
 
-pub fn byte_weight() -> [f32; 256] {
-    // rough log-frequency of bytes in mail, documents and executables: 0x00/0xff and ASCII text are common
-    let mut w = [1.0f32; 256];
-    w[0] = 40.0;
-    w[0xff] = 12.0;
-    w[0x20] = 20.0;
-    for c in b'a'..=b'z' {
-        w[c as usize] = 8.0;
-    }
-    for c in b'A'..=b'Z' {
-        w[c as usize] = 4.0;
-    }
-    for c in b'0'..=b'9' {
-        w[c as usize] = 5.0;
-    }
-    for &c in b"\r\n\t.,;:=\"'<>/()-_" {
-        w[c as usize] = 6.0;
-    }
-    for c in 1..8 {
-        w[c] = 4.0;
-    }
-    w[0x8b] = 3.0;
-    w[0x89] = 3.0;
-    w[0xe8] = 3.0;
-    w[0x45] = 6.0;
-    w
-}
-
 pub fn choose_check(post: &[u16], aw: usize, aoff: usize) -> (i8, u32, u32) {
     let mut lim = post.len();
     for (i, &u) in post.iter().enumerate() {

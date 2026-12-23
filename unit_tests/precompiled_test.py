@@ -411,3 +411,68 @@ PrecompiledDatabaseAutoBuild no
             self.proc.wait(timeout=60)
             self.proc = None
             out.close()
+
+    def test_08_short_and_positioned_matches(self):
+        self.step_name('runs of zeros: fixed offsets, chains of parts, matches across scan windows; same results')
+        # The matcher skips matches of short patterns that can't count (a wrong offset, a later part before its
+        # earlier ones). Here the same two or three zero bytes belong to signatures of both kinds.
+        db = TC.path_tmp / 'database-zeros'
+        files = TC.path_tmp / 'zeros'
+        for d in (db, files):
+            shutil.rmtree(str(d), ignore_errors=True)
+            d.mkdir()
+        (db / 'zeros.ndb').write_text(
+            'Test.Chain-1:0:*:4142434445*0000*000000*5152535455\n'
+            'Test.Chain-2:0:0:4142434445*0000*6162636465\n'
+            'Test.At-1:0:14:000000\n'
+            'Test.At-2:0:200000:000000\n'
+            'Test.At-3:0:131071:000000\n'
+            'Test.Range-1:0:262000,300:7172730000\n'
+            'Test.Eof-1:0:EOF-20:000000\n'
+            'Test.Prefix-1:0:150000:0000000000000000000000000000313233\n')
+        (db / 'zeros.ldb').write_text(
+            'Test.Lsig-1;Engine:51-255,Target:0;0&1;14:0000;8182838485\n'
+            'Test.Lsig-2;Engine:51-255,Target:0;0&1;0:000000;8182838485\n'
+            'Test.Lsig-3;Engine:51-255,Target:0;0>300000;0000\n')
+
+        size = 400000
+        def write(name, *puts):
+            data = bytearray(size)
+            for at, what in puts:
+                data[at:at + len(what)] = what
+            (files / name).write_bytes(data)
+        write('zeros')
+        write('ones', (0, b'\1' * size))
+        write('ones-with-zeros', (0, b'\1' * size), (200000, b'\0\0\0'), (131071, b'\0\0\0'), (size - 20, b'\0\0\0'))
+        write('ones-shifted', (0, b'\1' * size), (200001, b'\0\0\0'), (131070, b'\1\1\0\0\0'), (size - 21, b'\0\0\0'))
+        write('chain', (100, b'ABCDE'), (300, b'QRSTU'))
+        write('chain-at-start', (0, b'ABCDE'), (300, b'abcde'))
+        write('chain-over-windows', (100, b'ABCDE'), (390000, b'QRSTU'))
+        write('chain-over-windows-ones', (0, b'\1' * size), (131000, b'ABCDE'), (140000, b'\0\0'), (270000, b'\0\0\0'), (399000, b'QRSTU'))
+        write('chain-wrong-order', (0, b'\1' * size), (100, b'QRSTU'), (200, b'\0\0\0'), (300, b'\0\0'), (400, b'ABCDE'))
+        write('lsig', (50, b'\x81\x82\x83\x84\x85'))
+        write('lsig-not-at-14', (0, b'\1' * 16), (200000, b'\x81\x82\x83\x84\x85'))
+        write('range', (0, b'\1' * size), (262200, b'qrs\0\0'))
+        write('range-outside', (0, b'\1' * size), (262301, b'qrs\0\0'))
+        write('prefix', (0, b'\1' * size), (150000, b'\0' * 14 + b'123'))
+        write('prefix-shifted', (0, b'\1' * size), (150001, b'\0' * 14 + b'123'))
+
+        paths, TC.testpaths = TC.testpaths, sorted(files.iterdir())
+        try:
+            pc = TC.path_tmp / 'precompiled-zeros'
+            self.build(dbdir=db, pcdir=pc)
+            expected = self.results(self.scan(dbdir=db).out)
+            found = {(os.path.basename(l.split(': ')[0]), l.split(': ')[1].split('.UNOFFICIAL')[0]) for l in expected if l.endswith(' FOUND')}
+            for want in (('zeros', 'Test.At-1'), ('ones-with-zeros', 'Test.At-2'), ('ones-with-zeros', 'Test.At-3'), ('ones-with-zeros', 'Test.Eof-1'),
+                         ('chain', 'Test.Chain-1'), ('chain-at-start', 'Test.Chain-2'), ('chain-over-windows', 'Test.Chain-1'),
+                         ('chain-over-windows-ones', 'Test.Chain-1'), ('lsig', 'Test.Lsig-1'), ('lsig', 'Test.Lsig-2'), ('zeros', 'Test.Lsig-3'),
+                         ('range', 'Test.Range-1'), ('prefix', 'Test.Prefix-1')):
+                assert want in found, '{} not in {}'.format(want, sorted(found))
+            quiet = {'ones', 'ones-shifted', 'chain-wrong-order', 'range-outside', 'prefix-shifted'}
+            assert not [f for f in found if f[0] in quiet], sorted(found)
+            for mode in ('mmap', 'read'):
+                out = self.compiled(mode, pcdir=pc, dbdir=db)
+                assert FALLBACK not in out.err, out.err
+                assert self.results(out.out) == expected, '{}:\n{}\nnormal:\n{}'.format(mode, self.results(out.out), expected)
+        finally:
+            TC.testpaths = paths

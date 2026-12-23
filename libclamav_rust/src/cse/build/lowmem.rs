@@ -12,7 +12,7 @@ use super::super::chklsig::chklsig;
 use super::super::format::*;
 use super::super::verify::BodyView;
 use super::body::{bits_for, write_body};
-use super::common::{byte_weight, choose_check, ldbtokenize, windows, Fx, HP_FILE, HP_FP, HP_IMP, HP_PESECT};
+use super::common::{choose_check, ldbtokenize, windows, Fx, HP_FILE, HP_FP, HP_IMP, HP_PESECT};
 use super::pattern::*;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -179,7 +179,6 @@ pub struct LowBuild {
     ignored: HashMap<String, Vec<[u8; 16]>>,
     ignored_names: HashSet<String>,
     bc: Option<(BcDescribe, *mut std::ffi::c_void)>,
-    lnfreq: [f32; 256],
     pub stats: HashMap<String, u64>,
     line: Vec<u8>,
     cur_member: String,
@@ -259,11 +258,6 @@ impl LowBuild {
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {}", tmp.display(), e))?;
         let names_path = tmp.join("names.bin");
         let names_w = BufWriter::with_capacity(1 << 20, create(&names_path).map_err(|e| format!("{}: {}", names_path.display(), e))?);
-        let w = byte_weight();
-        let mut lnfreq = [0f32; 256];
-        for i in 0..256 {
-            lnfreq[i] = w[i].ln();
-        }
         Ok(LowBuild {
             flevel,
             pua,
@@ -280,7 +274,6 @@ impl LowBuild {
             ignored: HashMap::new(),
             ignored_names: HashSet::new(),
             bc,
-            lnfreq,
             stats: HashMap::new(),
             line: Vec::with_capacity(1 << 16),
             cur_member: String::new(),
@@ -967,7 +960,7 @@ fn keys_for(post: &[u16], s0: usize, w: usize) -> Vec<u32> {
 }
 
 /// group entries by body (order of first use), assign each group's anchor and check window, build glist
-fn assign(root: &RootC, lnf: &[f32; 256], anchors: &mut [u64; 5]) -> (Groups, Vec<u32>) {
+fn assign(root: &RootC, anchors: &mut [u64; 5]) -> (Groups, Vec<u32>) {
     let gbody: Vec<u32> = root.gbody.clone();
     let eg: Vec<u32> = root.entries.iter().map(|e| e.body).collect();
     let ng = gbody.len();
@@ -1005,7 +998,7 @@ fn assign(root: &RootC, lnf: &[f32; 256], anchors: &mut [u64; 5]) -> (Groups, Ve
     drop(cnt);
     drop(fill);
     drop(eg);
-    // popularity sketch
+    // how many signatures share each possible key (a sketch): the rarest one of a signature is its anchor
     const SK: u32 = 22;
     let mut sk = vec![0u16; 1 << SK];
     let slot = |w: usize, key: u32| -> usize { ((key ^ ((w as u32) << 29)).wrapping_mul(0x9E37_79B1) >> (32 - SK)) as usize };
@@ -1026,9 +1019,6 @@ fn assign(root: &RootC, lnf: &[f32; 256], anchors: &mut [u64; 5]) -> (Groups, Ve
                 return;
             }
             let mut score = (4 - w) as f32 * 5.5 + (nv as f32).ln();
-            for k in 0..w {
-                score += lnf[(post[s0 + k] & 0xff) as usize];
-            }
             score += (sk[slot(w, key)].max(1) as f32).ln();
             if best.map_or(true, |b| score < b.0) {
                 best = Some((score, s0, w));
@@ -1376,13 +1366,12 @@ pub fn finish(mut b: LowBuild, out: &Path, key: &[u8; 32]) -> Result<u64, String
         r.off_dedup = HashMap::new();
         r.str_dedup = HashMap::new();
     }
-    let lnf = b.lnfreq;
     let roots = std::mem::take(&mut b.roots);
     for (t, root) in roots.into_iter().enumerate() {
         if root.entries.is_empty() && root.lsigs.is_empty() {
             continue;
         }
-        let (gr, glist) = assign(&root, &lnf, &mut anchors);
+        let (gr, glist) = assign(&root, &mut anchors);
         memlog(&format!("root {} assigned", t));
         write_root(&mut w, t, &root, &gr, &glist);
         memlog(&format!("root {} written", t));
